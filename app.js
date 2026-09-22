@@ -242,7 +242,7 @@ if (isHwKnob) {
   window.addEventListener('touchend', () => { knobDragging = false; });
   knobCanvas.addEventListener('wheel', e => {
     e.preventDefault();
-    setVolume(Math.round(currentVolume * 100) - Math.sign(e.deltaY) * 3);
+    setVolume(Math.round(currentVolume * 100) + Math.sign(e.deltaY) * 3);
   }, { passive: false });
 }
 
