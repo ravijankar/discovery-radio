@@ -543,7 +543,7 @@ function playBulletin(auto) {
   npwPlaceholder.style.display = 'flex';
   addLog('BULLETIN INTERCEPT — DISCOVERY RADIO NEWS', 'hi');
 
-  bulletinAudio.addEventListener('ended', () => {
+  function endBulletin() {
     bulletinPlaying = false;
     bulletinAudio = null;
     document.getElementById('bulletinBtn').classList.remove('active');
@@ -561,15 +561,17 @@ function playBulletin(auto) {
     } else {
       stopAll();
     }
+  }
+
+  bulletinAudio.addEventListener('ended', endBulletin, { once: true });
+  bulletinAudio.addEventListener('error', () => {
+    addLog('BULLETIN PLAYBACK ERROR — RESUMING', 'err');
+    endBulletin();
   }, { once: true });
 
   bulletinAudio.play().catch(err => {
     addLog('BULLETIN UNAVAILABLE: ' + err.name, 'err');
-    bulletinPlaying = false;
-    bulletinAudio = null;
-    document.getElementById('bulletinBtn').classList.remove('active');
-    document.getElementById('bulletinMeta').textContent = 'TOP OF HOUR · AUTO BROADCAST';
-    stopAll();
+    endBulletin();
   });
 }
 
