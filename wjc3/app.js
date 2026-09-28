@@ -236,7 +236,7 @@ function startNowPlaying() {
   clearInterval(nowPlayingTimer);
   clearInterval(progressTimer);
   pollNowPlaying();
-  nowPlayingTimer = setInterval(pollNowPlaying, 15000);
+  nowPlayingTimer = setInterval(pollNowPlaying, 5000);
   progressTimer   = setInterval(tickProgress, 1000);
 }
 
@@ -274,7 +274,7 @@ function updateNowPlaying(artist, title, album, art, elapsed, duration) {
 
 function pollNowPlaying() {
   if (!playing) return;
-  fetch(STATION.nowPlayingUrl)
+  fetch(STATION.nowPlayingUrl, { cache: 'no-store' })
     .then(r => r.json())
     .then(data => {
       if (!playing) return;

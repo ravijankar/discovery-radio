@@ -258,7 +258,7 @@ function startNowPlaying(st) {
   if (!st.nowPlayingUrl) return;
   clearInterval(nowPlayingTimer);
   pollNowPlaying(st);
-  nowPlayingTimer = setInterval(() => pollNowPlaying(st), 15000);
+  nowPlayingTimer = setInterval(() => pollNowPlaying(st), 5000);
 }
 
 function stopNowPlaying() {
@@ -286,7 +286,7 @@ function updateNpw(artist, title, album, artUrl) {
 function pollNowPlaying(st) {
   if (currentStation?.call !== st.call || !st.nowPlayingUrl) return;
 
-  fetch(st.nowPlayingUrl)
+  fetch(st.nowPlayingUrl, { cache: 'no-store' })
     .then(r => r.json())
     .then(data => {
       if (currentStation?.call !== st.call) return;
