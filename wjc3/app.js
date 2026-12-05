@@ -336,7 +336,7 @@ function tryStream(idx) {
   audio.addEventListener('playing', () => {
     clearTimeout(connectTimer);
     playing = true;
-    skipBtn.disabled = false;
+    updateSkipBtn();
     philWrap.classList.add('playing');
     eyeLabel.textContent = 'DISENGAGE TRANSMISSION';
     setStatus('RECEIVING');
@@ -381,6 +381,7 @@ function onAllFailed() {
   animateVU(false);
   animateMeters(false);
   stopNowPlaying();
+  updateSkipBtn();
   addLog('ALL SOURCES EXHAUSTED — STATION UNAVAILABLE', 'err');
 }
 
@@ -396,7 +397,7 @@ function startPlayback() {
 
 function stopPlayback() {
   destroyAudio();
-  skipBtn.disabled = true;
+  updateSkipBtn();
   philWrap.classList.remove('playing');
   eyeLabel.textContent = 'ENGAGE TRANSMISSION';
   setStatus('STANDBY');
@@ -427,9 +428,17 @@ philWrap.addEventListener('click', () => {
 
 // ── SKIP ─────────────────────────────────────────
 const skipBtn = document.getElementById('skipBtn');
+let skipInFlight = false;   // true from click until the post-skip cooldown ends
+
+// SKIP is usable only while a stream is playing and no skip is pending.
+function updateSkipBtn() {
+  skipBtn.disabled = !playing || skipInFlight;
+}
 
 async function skipTrack() {
-  skipBtn.disabled = true;
+  if (skipInFlight || !playing) return;
+  skipInFlight = true;
+  updateSkipBtn();
   skipBtn.textContent = '⬡ SKIPPING';
   try {
     const r = await fetch('/api/skip', { method: 'POST' });
@@ -443,7 +452,7 @@ async function skipTrack() {
     addLog('SKIP ERROR: ' + e.message, 'err');
   }
   skipBtn.textContent = '⬡ SKIP';
-  setTimeout(() => { skipBtn.disabled = false; }, 2000);
+  setTimeout(() => { skipInFlight = false; updateSkipBtn(); }, 2000);
 }
 
 skipBtn.addEventListener('click', skipTrack);
