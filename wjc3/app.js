@@ -304,7 +304,26 @@ function pollIcyFallback() {
 }
 
 // ── PLAYBACK ──────────────────────────────────
+// Each tryStream() call is an "attempt". destroyAudio() bumps attemptId, so
+// late callbacks from a torn-down element (AbortError from play(), its error
+// event, its timers) see a stale id and do nothing.
+let attemptId      = 0;
+let connectTimer   = null;  // per-attempt connect timeout
+let watchdogTimer  = null;  // checks a locked stream is still advancing
+let lockedAt       = 0;     // when the current stream started playing
+let reconnectsLeft = 0;     // automatic reconnects allowed before FAULT
+
+const CONNECT_TIMEOUT_MS  = 12000;
+const STALL_TIMEOUT_MS    = 15000;  // no playback progress for this long = dead
+const WATCHDOG_EVERY_MS   = 5000;
+const MAX_RECONNECTS      = 3;
+const STABLE_PLAY_MS      = 60000;  // playing this long restores the reconnect budget
+
 function destroyAudio() {
+  attemptId++;
+  clearTimeout(connectTimer);
+  clearInterval(watchdogTimer);
+  connectTimer = watchdogTimer = null;
   if (audio) {
     audio.pause();
     audio.removeAttribute('src');
@@ -321,21 +340,31 @@ function tryStream(idx) {
   addLog('TRYING SOURCE ' + (idx + 1) + '/' + STATION.streams.length + ': ' + url.split('/').pop().substring(0, 35), idx > 0 ? 'warn' : '');
 
   destroyAudio();
+  const myAttempt = attemptId;
+  const stale = () => myAttempt !== attemptId;
+
   audio = new Audio();
   audio.volume  = Math.pow(currentVolume, 2);
   audio.preload = 'none';
   audio.src     = url;
+  const el = audio;
 
-  let connectTimer = setTimeout(() => {
-    if (!playing) {
-      addLog('TIMEOUT — TRYING NEXT SOURCE', 'warn');
-      tryStream(idx + 1);
-    }
-  }, 12000);
+  // Before lock: any failure advances to the next source, once per attempt
+  // (the first failure starts a new attempt, so the others become stale).
+  const advance = (msg) => {
+    if (stale() || playing) return;
+    addLog(msg, 'warn');
+    tryStream(idx + 1);
+  };
 
-  audio.addEventListener('playing', () => {
+  connectTimer = setTimeout(() => advance('TIMEOUT — TRYING NEXT SOURCE'), CONNECT_TIMEOUT_MS);
+
+  el.addEventListener('playing', () => {
+    if (stale()) return;
     clearTimeout(connectTimer);
-    playing = true;
+    connectTimer = null;
+    playing  = true;
+    lockedAt = Date.now();
     updateSkipBtn();
     philWrap.classList.add('playing');
     eyeLabel.textContent = 'DISENGAGE TRANSMISSION';
@@ -345,23 +374,54 @@ function tryStream(idx) {
     animateVU(true);
     animateMeters(true);
     startNowPlaying();
+    startWatchdog(el, myAttempt);
   }, { once: true });
 
-  audio.addEventListener('error', () => {
-    clearTimeout(connectTimer);
-    if (!playing) {
-      addLog('SOURCE ' + (idx + 1) + ' FAULT — ADVANCING', 'warn');
-      tryStream(idx + 1);
-    }
-  }, { once: true });
-
-  audio.play().catch(err => {
-    clearTimeout(connectTimer);
-    if (!playing) {
-      addLog('PLAY REJECTED: ' + err.name + ' — TRYING NEXT', 'warn');
-      tryStream(idx + 1);
-    }
+  el.addEventListener('error', () => {
+    if (stale()) return;
+    if (playing) signalLost('STREAM ERROR');
+    else advance('SOURCE ' + (idx + 1) + ' FAULT — ADVANCING');
   });
+
+  el.addEventListener('ended', () => {
+    if (!stale() && playing) signalLost('STREAM ENDED');
+  });
+
+  el.play().catch(err => advance('PLAY REJECTED: ' + err.name + ' — TRYING NEXT'));
+}
+
+// After lock: a live stream's currentTime keeps advancing. If it stops for
+// STALL_TIMEOUT_MS (network drop, server restart, silent stall), reconnect.
+function startWatchdog(el, myAttempt) {
+  let lastTime = el.currentTime;
+  let lastProgressAt = Date.now();
+  watchdogTimer = setInterval(() => {
+    if (myAttempt !== attemptId) return;
+    if (el.currentTime !== lastTime) {
+      lastTime = el.currentTime;
+      lastProgressAt = Date.now();
+    } else if (!el.paused && Date.now() - lastProgressAt > STALL_TIMEOUT_MS) {
+      signalLost('SIGNAL STALLED');
+    }
+  }, WATCHDOG_EVERY_MS);
+}
+
+function signalLost(reason) {
+  if (Date.now() - lockedAt > STABLE_PLAY_MS) reconnectsLeft = MAX_RECONNECTS;
+  if (reconnectsLeft <= 0) {
+    addLog(reason + ' — RECONNECT LIMIT REACHED', 'err');
+    onAllFailed();
+    return;
+  }
+  reconnectsLeft--;
+  addLog(reason + ' — RECONNECTING (' + (MAX_RECONNECTS - reconnectsLeft) + '/' + MAX_RECONNECTS + ')', 'warn');
+  destroyAudio();          // stops the watchdog and marks old callbacks stale
+  updateSkipBtn();
+  setStatus('ACQUIRING');
+  animateVU(false);
+  animateMeters(false);
+  stopNowPlaying();
+  tryStream(0);
 }
 
 function onAllFailed() {
@@ -392,6 +452,7 @@ function startPlayback() {
   npArtist.textContent = '—';
   npAlbum.textContent  = '';
   addLog('ACQUIRING WJC3 — INITIATING SIGNAL LOCK', 'hi');
+  reconnectsLeft = MAX_RECONNECTS;
   tryStream(0);
 }
 
