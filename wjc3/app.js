@@ -336,6 +336,7 @@ function tryStream(idx) {
   audio.addEventListener('playing', () => {
     clearTimeout(connectTimer);
     playing = true;
+    skipBtn.disabled = false;
     philWrap.classList.add('playing');
     eyeLabel.textContent = 'DISENGAGE TRANSMISSION';
     setStatus('RECEIVING');
