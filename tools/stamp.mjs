@@ -5,12 +5,14 @@
 //   node tools/stamp.mjs --check   exit 1 if any stamp is out of date (changes nothing)
 //
 // Every local <script src> and <link rel="stylesheet" href> in the pages below gets
-// ?v=<first 8 hex of the file's SHA-256>. The service worker's CACHE name becomes
+// ?v=<first 8 hex of the file's SHA-256>. A page's <script type="importmap" data-stamp>
+// is rewritten to map every module in shared/ to its stamped URL, so modules
+// imported by other modules are versioned too. The service worker's CACHE name becomes
 // discovery-<hash of the stamped index.html and favicon>, so installed copies of the
 // main player drop their cached shell whenever anything in it changes.
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -26,10 +28,30 @@ const hash = (...bufs) => {
 // src="app.js" / src="app.js?v=15" / href="style.css" — local paths only.
 const REF_RE = /(<script\b[^>]*\bsrc="|<link\b[^>]*\brel="stylesheet"[^>]*\bhref=")([^"?#:]+)(?:\?v=[^"]*)?"/g;
 
+const IMPORTMAP_RE = /(<script type="importmap" data-stamp>)[\s\S]*?(<\/script>)/;
+const SHARED = join(ROOT, 'shared');
+
+function sharedModules(dir = SHARED) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap(d =>
+    d.isDirectory() ? sharedModules(join(dir, d.name)) : d.name.endsWith('.js') ? [join(dir, d.name)] : []);
+}
+
+// Keys and values are relative to the page; each page reaches shared/ as ./shared/
+// (wjc3/shared is a link to ../shared).
+function importMap() {
+  const imports = {};
+  for (const file of sharedModules().sort()) {
+    const key = './shared/' + relative(SHARED, file).split('\\').join('/');
+    imports[key] = `${key}?v=${hash(readFileSync(file))}`;
+  }
+  return JSON.stringify({ imports }, null, 2).replace(/\n/g, '\n  ');
+}
+
 function stampPage(rel, problems) {
   const file = join(ROOT, rel);
   const before = readFileSync(file, 'utf8');
-  const after = before.replace(REF_RE, (whole, prefix, ref) => {
+  const after = before.replace(IMPORTMAP_RE, (_, open, close) => `${open}${importMap()}${close}`)
+                      .replace(REF_RE, (whole, prefix, ref) => {
     if (ref.startsWith('/') || ref.startsWith('//')) return whole;
     const target = join(dirname(file), ref);
     if (!existsSync(target)) {

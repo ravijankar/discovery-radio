@@ -496,6 +496,22 @@ body::after {
 .skip-btn:hover:not(:disabled) { border-color: var(--amber); color: var(--amber); }
 .skip-btn:disabled { opacity: 0.4; cursor: default; }
 
+/* ── LOGIN (for SKIP) ────────────────────────────── */
+.login-strip { padding-top: 0.6rem; }
+.login-strip form { display: flex; gap: 0.5rem; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+.login-strip label { font-size: 0.55rem; letter-spacing: 0.3em; color: var(--white-dim); }
+.login-strip input {
+  background: transparent;
+  border: 1px solid var(--white-dim);
+  color: var(--amber);
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 0.75rem;
+  padding: 0.4rem 0.6rem;
+  width: 11rem;
+}
+.login-strip input:focus { outline: none; border-color: var(--amber); }
+.login-msg { text-align: right; font-size: 0.55rem; letter-spacing: 0.3em; color: var(--amber); min-height: 1em; padding-top: 0.3rem; }
+
 /* ── ERROR STRIP ─────────────────────────────────── */
 .error-strip {
   display: none;

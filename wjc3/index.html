@@ -10,7 +10,19 @@
   <title>WJC3 Radio — Personal Jazz Archive</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Orbitron:wght@400;700;900&family=Josefin+Sans:wght@300;400;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=45abdd27">
+  <link rel="stylesheet" href="style.css?v=57d94006">
+  <!-- Versions for the shared modules: written by tools/stamp.mjs, don't edit by hand. -->
+  <script type="importmap" data-stamp>{
+    "imports": {
+      "./shared/api.js": "./shared/api.js?v=725692eb",
+      "./shared/now-playing.js": "./shared/now-playing.js?v=48489cfc",
+      "./shared/player-core.js": "./shared/player-core.js?v=b1e0b4a3",
+      "./shared/screens.js": "./shared/screens.js?v=abf63719",
+      "./shared/ui/knob.js": "./shared/ui/knob.js?v=99117afb",
+      "./shared/ui/log.js": "./shared/ui/log.js?v=de411d92",
+      "./shared/ui/meters.js": "./shared/ui/meters.js?v=6fda1e91"
+    }
+  }</script>
 </head>
 <body>
 
@@ -80,6 +92,15 @@
     <div class="skip-row">
       <button class="skip-btn" id="skipBtn" disabled>⬡ SKIP</button>
     </div>
+    <div class="login-strip" id="loginStrip" hidden>
+      <form id="loginForm" autocomplete="on">
+        <label for="loginPw">OPERATOR PASSWORD</label>
+        <input type="password" id="loginPw" name="password" autocomplete="current-password" required>
+        <button type="submit" class="skip-btn">ENTER</button>
+        <button type="button" class="skip-btn" id="loginCancel">CANCEL</button>
+      </form>
+      <div class="login-msg" id="loginMsg"></div>
+    </div>
   </div>
 
   <!-- METERS + VOLUME -->
@@ -143,8 +164,8 @@
   </div><!-- /.outer-right -->
 </div><!-- /.outer-cols -->
 
-<script src="app.js?v=928fdd4b"></script>
-<script src="screens.js?v=abf63719"></script>
+<script type="module" src="app.js?v=cd0206b7"></script>
+<script src="shared/screens.js?v=abf63719"></script>
 <script>
   new DiscoveryScreen(document.getElementById('dScreen1')).start();
   new DiscoveryScreen(document.getElementById('dScreen2')).start();

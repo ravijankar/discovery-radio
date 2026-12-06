@@ -40,18 +40,23 @@ Everything runs in the browser. There is no backend.
 | `manifest.json` | PWA manifest for installability |
 | `macos/DiscoveryRadio.swift` | macOS wrapper loading `https://discovery.ravijankar.com` |
 | `macos/WJC3Radio.swift` | macOS wrapper loading `https://wjc3.ravijankar.com` (700×920, narrower) |
-| `deploy.sh`, `tools/` | One-step deploy to pi5; `stamp.mjs` (cache-busting), `test.mjs` (checks) |
+| `shared/` | Native ES modules shared by the players (v2 Phase 1): `player-core.js` (stream engine), `now-playing.js` (poller), `api.js` (access server client), `ui/knob.js`, `ui/meters.js`, `ui/log.js`; plus `screens.js` (classic script) |
+| `wjc3/shared` | Symlink to `../shared`: `wjc3.home` and `/player` serve only `wjc3/`, so this is how WJC3 reaches the shared modules. Keep it a relative link |
+| `tests/` | `node:test` unit tests for the shared modules (fake `<audio>`, mocked timers) |
+| `deploy.sh`, `tools/` | One-step deploy to pi5; `stamp.mjs` (cache-busting), `test.mjs` (all checks, including the unit tests) |
 | `macos/build.sh` | Compiles both Swift wrappers and generates `AppIcon.icns` from `favicon.svg` |
 
 ## Key implementation details
 
-**Playback engine** (`app.js:284–394`): Multi-source fallback — `tryStream()` iterates `st.streams[]` in order, with a 12-second connect timeout per source. Does NOT set `crossOrigin` on the Audio element — doing so triggers CORS preflight and breaks streams that don't send `Access-Control-Allow-Origin: *`.
+**WJC3 player** (`wjc3/app.js`) is a module built on `shared/`: `StreamPlayer` from `player-core.js` does connecting, retries (each source retried after 2 s and 5 s before the next), the stall watchdog and reconnects (3 in a row, refilled after 60 s of steady play), and posts one diagnostics record per attempt to `/api/diagnostics` (no query strings, so no tokens). The page only maps player states to the screen. SKIP needs a household or admin login: a 401 opens the inline login strip, and logging in retries the skip. The main player still has its own engine until Phase 2 moves it onto `shared/`.
+
+**Playback engine (main player)** (`app.js:284–394`): Multi-source fallback — `tryStream()` iterates `st.streams[]` in order, with a 12-second connect timeout per source. Does NOT set `crossOrigin` on the Audio element — doing so triggers CORS preflight and breaks streams that don't send `Access-Control-Allow-Origin: *`.
 
 **HLS handling**: `.m3u8` streams are skipped on browsers without native HLS support (Chrome, Firefox) and the next source in the array is tried automatically.
 
 **Station persistence**: User edits via the station editor modal are saved to `localStorage` under the key `phil_stations` and loaded on startup before `rebuildMainList()` is called. The built-in `stations.js` data is only used as the default when no saved data exists.
 
-**Cache busting**: never edit `?v=` stamps or the service worker's `CACHE` name by hand. `node tools/stamp.mjs` sets every local script and stylesheet in `index.html` and `wjc3/index.html` to `?v=<content hash>`, and `sw.js`'s `CACHE` to a hash of the stamped `index.html`, so the cache-first service worker drops the old shell whenever anything changes. `deploy.sh` runs it; `tools/test.mjs` fails if the stamps are stale.
+**Cache busting**: never edit `?v=` stamps, the import map, or the service worker's `CACHE` name by hand. `node tools/stamp.mjs` sets every local script and stylesheet in `index.html` and `wjc3/index.html` to `?v=<content hash>`, rewrites any `<script type="importmap" data-stamp>` to map each `shared/` module to its stamped URL (so modules imported by modules are versioned too), and `sw.js`'s `CACHE` to a hash of the stamped `index.html`, so the cache-first service worker drops the old shell whenever anything changes. `deploy.sh` runs it; `tools/test.mjs` fails if the stamps are stale.
 
 **WKWebView config**: Both macOS wrappers use `WKWebsiteDataStore.nonPersistent()` (no disk cache) and `reloadIgnoringLocalAndRemoteCacheData` to ensure the app always loads fresh JS from the server.
 

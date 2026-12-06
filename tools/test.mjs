@@ -3,8 +3,10 @@
 //  - every JS file parses
 //  - cache-busting stamps are current (tools/stamp.mjs --check)
 //  - stations.js defines well-formed stations
-import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+//  - wjc3/shared links to ../shared, and every shared import resolves
+//  - unit tests in tests/ (node:test)
+import { execFileSync, spawnSync } from 'node:child_process';
+import { readFileSync, readdirSync, readlinkSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
@@ -15,8 +17,14 @@ const ok = msg => console.log(`  ok    ${msg}`);
 const fail = msg => { failures++; console.log(`  FAIL  ${msg}`); };
 
 // 1. Syntax
-for (const rel of ['app.js', 'stations.js', 'screens.js', 'sw.js', 'wjc3/app.js', 'wjc3/screens.js',
-                   ...readdirSync(join(ROOT, 'tools')).filter(f => f.endsWith('.mjs')).map(f => `tools/${f}`)]) {
+const jsFiles = (dir, rel = '') => readdirSync(join(ROOT, dir, rel), { withFileTypes: true }).flatMap(d => {
+  const r = rel ? `${rel}/${d.name}` : d.name;
+  if (d.isSymbolicLink()) return [];
+  if (d.isDirectory()) return jsFiles(dir, r);
+  return /\.m?js$/.test(d.name) ? [dir ? `${dir}/${r}` : r] : [];
+});
+const roots = ['app.js', 'stations.js', 'sw.js', 'wjc3/app.js'];
+for (const rel of [...roots, ...jsFiles('shared'), ...jsFiles('tools'), ...jsFiles('tests')]) {
   try {
     execFileSync(process.execPath, ['--check', join(ROOT, rel)], { stdio: 'pipe' });
     ok(`parses: ${rel}`);
@@ -52,6 +60,25 @@ try {
 } catch (e) {
   fail(`stations.js loads: ${e.message}`);
 }
+
+// 4. Shared modules reachable from wjc3/
+try {
+  const link = readlinkSync(join(ROOT, 'wjc3/shared'));
+  if (link !== '../shared') throw new Error(`points to ${link}`);
+  const src = readFileSync(join(ROOT, 'wjc3/app.js'), 'utf8');
+  const missing = [...src.matchAll(/from '(\.\/shared\/[^']+)'/g)].map(m => m[1])
+    .filter(p => !existsSync(join(ROOT, 'wjc3', p)));
+  if (missing.length) throw new Error(`missing: ${missing.join(', ')}`);
+  ok('wjc3/shared links to ../shared; imports resolve');
+} catch (e) {
+  fail(`wjc3/shared: ${e.message}`);
+}
+
+// 5. Unit tests
+const tests = readdirSync(join(ROOT, 'tests')).filter(f => f.endsWith('.test.mjs')).map(f => join(ROOT, 'tests', f));
+const run = spawnSync(process.execPath, ['--test', '--test-reporter=dot', ...tests], { encoding: 'utf8' });
+if (run.status === 0) ok(`unit tests: ${tests.length} files`);
+else fail(`unit tests\n${run.stdout}${run.stderr}`);
 
 console.log(failures ? `\n${failures} failure(s)` : '\nall checks passed');
 process.exit(failures ? 1 : 0);
