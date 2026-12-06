@@ -78,6 +78,7 @@ function updateSkipBtn() {
   const show = !!streamPlayer?.playing && currentStation?.call === 'WJC3';
   skipRow.style.display = show ? '' : 'none';
   if (!show) closeLogin();
+  refreshWjc3Controls();
 }
 
 function flashSkip(text, color = 'var(--green)') {
@@ -96,7 +97,7 @@ async function skip() {
     return;
   }
   flashSkip(r.ok ? 'SKIPPED' : 'FAILED', r.ok ? 'var(--green)' : 'var(--amber)');
-  if (r.ok) setTimeout(() => nowPlaying.pollNow(), 2500);
+  if (r.ok) setTimeout(() => { nowPlaying.pollNow(); wjc3Poller.pollNow(); }, 2500);
 }
 
 function openLogin() { loginMsg.textContent = ''; loginStrip.hidden = false; loginPw.focus(); }
@@ -192,8 +193,7 @@ philWrap.addEventListener('click', () => {
   if (isLibrary()) {
     if (currentLibraryContext) playLibraryTrack(currentLibraryContext);
   } else {
-    const card = document.querySelector(`[data-call="${currentStation.call}"]`);
-    if (card) playStation(currentStation, card);
+    playStation(currentStation, document.querySelector(`[data-call="${currentStation.call}"]`));
   }
 });
 
@@ -265,7 +265,7 @@ function playStation(st, card) {
   clearLibraryActive();
   stopLibraryProgress();
   currentStation = st;
-  card.classList.add('active');
+  card?.classList.add('active');
   recvStat.innerHTML   = st.call + '<span class="recv-cursor"></span>';
   recvDesc.textContent = st.desc.toUpperCase();
   freqOut.textContent  = st.freq;
@@ -353,7 +353,7 @@ function endBulletin() {
   const resume = preBulletin;
   preBulletin = null;
   if (!resume) { stopAll(true); return; }
-  if (resume.kind === 'station' && resume.card) {
+  if (resume.kind === 'station') {
     addLog('RESUMING: ' + resume.station.call, 'ok');
     playStation(resume.station, resume.card);
   } else if (resume.kind === 'library') {
@@ -1110,23 +1110,109 @@ libNextBtn.addEventListener('click', () => {
   if (currentLibraryContext) advanceLibraryTrack();
 });
 
-// Mode toggle
-document.getElementById('modeBroadcastBtn').addEventListener('click', () => {
-  document.getElementById('broadcastPanel').style.display = '';
-  document.getElementById('libraryPanel').style.display   = 'none';
-  document.getElementById('modeBroadcastBtn').classList.add('active');
-  document.getElementById('modeLibraryBtn').classList.remove('active');
+// ── WJC3 MODE ────────────────────────────────
+// What's on WJC3, whether or not you're listening: polls AzuraCast while the
+// mode is on screen. TUNE IN plays the WJC3 station like the station list does.
+const WJC3_DEFAULT = {
+  call: 'WJC3', name: 'WJC3 Radio', loc: 'LOCAL', tags: ['jazz'], freq: 'LOCAL', desc: 'Local Library Stream',
+  nowPlayingUrl: 'https://radio.ravijankar.com/api/nowplaying/jc3_radio',
+  streams: ['https://radio.ravijankar.com/listen/jc3_radio/radio.mp3'],
+};
+// The station list's entry if there is one (it may have been edited), else the default.
+const wjc3Station = () => [...STATIONS.us, ...STATIONS.intl].find(s => s.call === 'WJC3') || WJC3_DEFAULT;
+const wjc3Active = () => currentStation?.call === 'WJC3' && !!streamPlayer?.active;
+
+const wjc3El = {
+  status: $('wjc3Status'), listeners: $('wjc3Listeners'), art: $('wjc3Art'), artPh: $('wjc3ArtPlaceholder'),
+  title: $('wjc3Title'), artist: $('wjc3Artist'), album: $('wjc3Album'),
+  elapsed: $('wjc3Elapsed'), duration: $('wjc3Duration'), fill: $('wjc3Fill'),
+  tune: $('wjc3Tune'), skip: $('wjc3Skip'), history: $('wjc3History'),
+};
+let wjc3Song = { elapsed: 0, duration: 0, at: 0 };
+const escHtml = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+const wjc3Poller = createPoller({
+  everyMs: 10000,
+  fetchNow: async () => {
+    const r = await fetch(wjc3Station().nowPlayingUrl || WJC3_DEFAULT.nowPlayingUrl, { cache: 'no-store' });
+    if (!r.ok) throw new Error('now playing ' + r.status);
+    return r.json();
+  },
+  onData: renderWjc3,
+  onError: () => { wjc3El.status.textContent = 'NO DATA'; wjc3El.status.className = ''; },
 });
 
-document.getElementById('modeLibraryBtn').addEventListener('click', () => {
-  document.getElementById('broadcastPanel').style.display = 'none';
-  document.getElementById('libraryPanel').style.display   = '';
-  document.getElementById('modeLibraryBtn').classList.add('active');
-  document.getElementById('modeBroadcastBtn').classList.remove('active');
-  if (!libraryData) loadLibrary();
+function renderWjc3(d) {
+  const online = d?.is_online !== false;
+  wjc3El.listeners.textContent = d?.listeners?.current ?? '—';
+  const np = d?.now_playing, song = np?.song;
+  wjc3El.title.textContent = online ? (song?.title || '—') : 'STATION OFFLINE';
+  wjc3El.artist.textContent = online ? (song?.artist || '—') : '—';
+  wjc3El.album.textContent = online ? (song?.album || '') : '';
+  const art = online && song?.art;
+  wjc3El.art.hidden = !art;
+  wjc3El.artPh.hidden = !!art;
+  if (art && wjc3El.art.src !== art) { wjc3El.art.onerror = () => { wjc3El.art.hidden = true; wjc3El.artPh.hidden = false; }; wjc3El.art.src = art; }
+  wjc3Song = { elapsed: np?.elapsed || 0, duration: online ? (np?.duration || 0) : 0, at: Date.now() };
+  wjc3El.duration.textContent = wjc3Song.duration ? fmtTime(wjc3Song.duration) : '—';
+  tickWjc3();
+  wjc3El.history.innerHTML = (d?.song_history || []).slice(0, 8).map(h => `
+    <li>
+      <span class="h-time">${new Date(h.played_at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>
+      ${h.song?.art ? `<img class="h-art" src="${escHtml(h.song.art)}" alt="" loading="lazy">` : ''}
+      <span class="h-text"><span class="h-title">${escHtml(h.song?.title)}</span> — ${escHtml(h.song?.artist)}</span>
+    </li>`).join('');
+  wjc3El.status.dataset.online = online ? '1' : '';
+  refreshWjc3Controls();
+}
+
+function tickWjc3() {
+  if (!wjc3Song.duration) { wjc3El.fill.style.width = '0%'; wjc3El.elapsed.textContent = '—'; return; }
+  const t = Math.min(wjc3Song.duration, wjc3Song.elapsed + (Date.now() - wjc3Song.at) / 1000);
+  wjc3El.fill.style.width = (t / wjc3Song.duration * 100) + '%';
+  wjc3El.elapsed.textContent = fmtTime(t);
+}
+setInterval(() => { if (!$('wjc3Panel').hidden) tickWjc3(); }, 1000);
+
+function refreshWjc3Controls() {
+  const active = wjc3Active();
+  const locked = active && streamPlayer.playing;
+  wjc3El.tune.textContent = active ? '■ DISENGAGE' : '▶ TUNE IN';
+  wjc3El.tune.classList.toggle('engaged', active);
+  wjc3El.skip.disabled = !locked;
+  const online = wjc3El.status.dataset.online;
+  const [text, cls] = locked ? ['RECEIVING', 'on-air']
+    : active ? ['ACQUIRING', '']
+    : online === '1' ? ['ON AIR', 'on-air']
+    : online === '' ? ['OFF AIR', 'off-air'] : ['—', ''];
+  wjc3El.status.textContent = text;
+  wjc3El.status.className = cls;
+}
+
+wjc3El.tune.addEventListener('click', () => {
+  if (wjc3Active()) { stopAll(); return; }
+  const st = wjc3Station();
+  playStation(st, document.querySelector(`[data-call="${st.call}"]`));
 });
+wjc3El.skip.addEventListener('click', skip);
+
+// ── MODES ────────────────────────────────────
+// #stations (default), #wjc3, #library. The address keeps the mode across
+// reloads and works with back/forward; playback carries on across modes.
+const MODES = ['stations', 'wjc3', 'library'];
+
+function showMode(mode) {
+  if (!MODES.includes(mode)) mode = 'stations';
+  document.querySelectorAll('[data-mode-panel]').forEach(p => { p.hidden = p.dataset.modePanel !== mode; });
+  document.querySelectorAll('.mode-btn[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  if (mode === 'library' && !libraryData) loadLibrary();
+  if (mode === 'wjc3') wjc3Poller.start(); else wjc3Poller.stop();
+}
+
+const modeFromHash = () => location.hash.replace(/^#/, '');
+window.addEventListener('hashchange', () => showMode(modeFromHash()));
+showMode(modeFromHash());
 
 document.getElementById('libSearchInput').addEventListener('input', () => {
   if (libraryData) renderLibrary(libraryData);
 });
-

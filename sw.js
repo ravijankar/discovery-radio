@@ -1,4 +1,4 @@
-const CACHE = 'discovery-33d01fc8';
+const CACHE = 'discovery-6b8a4dc5';
 const ASSETS = ['/', '/index.html', '/app.js', '/stations.js', '/style.css', '/favicon.svg'];
 
 self.addEventListener('install', e => {

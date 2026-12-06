@@ -50,6 +50,8 @@ Everything runs in the browser. There is no backend.
 
 **WJC3 player** (`wjc3/app.js`) is a module built on `shared/`: `StreamPlayer` from `player-core.js` does connecting, retries (each source retried after 2 s and 5 s before the next), the stall watchdog and reconnects (3 in a row, refilled after 60 s of steady play), and posts one diagnostics record per attempt to `/api/diagnostics` (no query strings, so no tokens). The page only maps player states to the screen. SKIP needs a household or admin login: a 401 opens the inline login strip, and logging in retries the skip. 
 
+**Modes** (v2 Phase 2): the main player has three modes, each a panel in the left column: `#stations` (default), `#wjc3`, `#library`. The address keeps the mode across reloads and back/forward; playback carries on when you switch. WJC3 mode polls AzuraCast's now-playing every 10 s while on screen (status, listeners, art, progress, recently played) and its TUNE IN plays the station list's WJC3 entry (or a built-in default if it was removed).
+
 **Main player** (`app.js`) is also a module on `shared/` (v2 Phase 2): each station gets a `StreamPlayer` (so stations get the same retries, watchdog, reconnects and diagnostics as WJC3), library tracks play through one `FilePlayer`, the bulletin through another. The bulletin stops the current source and then resumes it: a station from the top, a library track at the same position. WJC3's SKIP in the station list uses the same inline login as the WJC3 page. `STATIONS` comes from `stations.js`, still a classic script loaded first.
 
 **Audio elements**: never set `crossOrigin` — it triggers a CORS preflight and breaks streams that don't send `Access-Control-Allow-Origin: *`.

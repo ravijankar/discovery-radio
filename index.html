@@ -24,7 +24,7 @@
       "./shared/ui/meters.js": "./shared/ui/meters.js?v=6fda1e91"
     }
   }</script>
-  <link rel="stylesheet" href="style.css?v=eaef9f55">
+  <link rel="stylesheet" href="style.css?v=662ae183">
 </head>
 <body>
 
@@ -74,12 +74,13 @@
 
     <!-- Mode Toggle -->
     <div class="mode-toggle-bar">
-      <button class="mode-btn active" id="modeBroadcastBtn">BROADCAST</button>
-      <button class="mode-btn"        id="modeLibraryBtn">LIBRARY</button>
+      <a class="mode-btn active" href="#stations" data-mode="stations">STATIONS</a>
+      <a class="mode-btn"        href="#wjc3"     data-mode="wjc3">WJC3</a>
+      <a class="mode-btn"        href="#library"  data-mode="library">LIBRARY</a>
     </div>
 
-    <!-- Broadcast Panel -->
-    <div id="broadcastPanel">
+    <!-- Stations mode -->
+    <div id="stationsPanel" data-mode-panel="stations">
       <!-- Search -->
       <div style="padding: 0.7rem 2rem; border-bottom: 1px solid var(--border2); display:flex; gap:1rem; align-items:center; background: var(--panel);">
         <span style="font-size:0.45rem;letter-spacing:0.4em;color:var(--white-dim);white-space:nowrap;text-transform:uppercase;">Query</span>
@@ -112,8 +113,48 @@
       <ul class="station-list" id="intlGrid"></ul>
     </div>
 
-    <!-- Library Panel -->
-    <div id="libraryPanel" style="display:none">
+    <!-- WJC3 mode -->
+    <div id="wjc3Panel" data-mode-panel="wjc3" hidden>
+      <div class="wjc3-head">
+        <div>
+          <div class="wjc3-call">WJC3</div>
+          <div class="wjc3-name">PERSONAL JAZZ ARCHIVE · LIVE STREAM</div>
+        </div>
+        <div class="wjc3-stats">
+          <div><span>STATUS</span><span id="wjc3Status">—</span></div>
+          <div><span>LSTNRS</span><span id="wjc3Listeners">—</span></div>
+        </div>
+      </div>
+      <div class="wjc3-now">
+        <div class="wjc3-art-wrap">
+          <img class="wjc3-art" id="wjc3Art" alt="" hidden>
+          <div class="wjc3-art-placeholder" id="wjc3ArtPlaceholder">♪</div>
+        </div>
+        <div class="wjc3-info">
+          <div class="wjc3-label">ON AIR NOW</div>
+          <div class="wjc3-title" id="wjc3Title">—</div>
+          <div class="wjc3-artist" id="wjc3Artist">—</div>
+          <div class="wjc3-album" id="wjc3Album"></div>
+          <div class="wjc3-progress">
+            <span id="wjc3Elapsed">—</span>
+            <div class="wjc3-bar"><div class="wjc3-fill" id="wjc3Fill"></div></div>
+            <span id="wjc3Duration">—</span>
+          </div>
+          <div class="wjc3-actions">
+            <button class="wjc3-tune" id="wjc3Tune">▶ TUNE IN</button>
+            <button class="skip-btn" id="wjc3Skip" disabled>⬡ SKIP</button>
+          </div>
+        </div>
+      </div>
+      <div class="sec-header">
+        <div class="sec-label">Recently Played</div>
+        <div class="sec-line"></div>
+      </div>
+      <ol class="wjc3-history" id="wjc3History"></ol>
+    </div>
+
+    <!-- Library mode -->
+    <div id="libraryPanel" data-mode-panel="library" hidden>
       <div class="lib-toolbar">
         <span class="lib-search-label">SEARCH</span>
         <input type="text" id="libSearchInput" class="search-input" placeholder="ARTIST / ALBUM / TRACK"
@@ -266,7 +307,6 @@
   <span>I'M SORRY, DAVE. THIS STATION IS NOMINAL.</span>
   <button class="edit-db-btn" id="voxBtn" title="Toggle station announcements — Shift+click to reset token">⬡ VOX</button>
   <button class="edit-db-btn" id="editDbBtn" title="Edit Station Database">⬡ EDIT DB</button>
-  <a href="boombox.html" class="edit-db-btn" style="text-decoration:none">⬡ BOOMBOX</a>
 </div>
 
 <!-- STATION EDITOR MODAL -->
@@ -331,7 +371,7 @@
 </div>
 
 <script src="stations.js?v=2d31bad1"></script>
-<script type="module" src="app.js?v=8bb288c5"></script>
+<script type="module" src="app.js?v=0a871948"></script>
 <script src="shared/screens.js?v=abf63719"></script>
 <script>
   new DiscoveryScreen(document.getElementById('dScreen1')).start();
