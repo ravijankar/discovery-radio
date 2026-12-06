@@ -40,7 +40,7 @@ Everything runs in the browser. There is no backend.
 | `manifest.json` | PWA manifest for installability |
 | `macos/DiscoveryRadio.swift` | macOS wrapper loading `https://discovery.ravijankar.com` |
 | `macos/WJC3Radio.swift` | macOS wrapper loading `https://wjc3.ravijankar.com` (700×920, narrower) |
-| `shared/` | Native ES modules shared by the players (v2 Phase 1): `player-core.js` (live-stream engine), `file-player.js` (library tracks and the bulletin: pause, seek, ended), `now-playing.js` (poller), `api.js` (access server client), `music.js` (library client for `/api/music` + the play `Queue`), `ui/knob.js`, `ui/meters.js`, `ui/log.js`; plus `screens.js` (classic script) |
+| `shared/` | Native ES modules shared by the players (v2 Phase 1): `player-core.js` (live-stream engine), `file-player.js` (library tracks and the bulletin: pause, seek, ended), `now-playing.js` (poller), `api.js` (access server client), `music.js` (library client for `/api/music` + the play `Queue`), `ui/knob.js`, `ui/meters.js`, `ui/log.js`; plus `screens.js` (classic script; `{ compact: true }` is the large-print layout the admin page uses). The admin page (access server) imports `api.js`, `now-playing.js` and `screens.js` too, from `/shared/` on the access server, which serves this deployed folder: keep them working without the import map |
 | `wjc3/shared` | Symlink to `../shared`: `wjc3.home` and `/player` serve only `wjc3/`, so this is how WJC3 reaches the shared modules. Keep it a relative link |
 | `tests/` | `node:test` unit tests for the shared modules (fake `<audio>`, mocked timers) |
 | `deploy.sh`, `tools/` | One-step deploy to pi5; `stamp.mjs` (cache-busting), `test.mjs` (all checks, including the unit tests) |

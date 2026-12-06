@@ -1,5 +1,6 @@
 // One client for the access server. Same-origin '/api/...' works on every host
-// the players are served from (discovery.home, wjc3.home, wjc3.ravijankar.com/player).
+// the players are served from (discovery.home, wjc3.home, wjc3.ravijankar.com/player)
+// and the admin page (admin.ravijankar.com, which serves these modules at /shared/).
 async function call(method, path, body) {
   const opts = { method, credentials: 'same-origin', headers: {} };
   if (body !== undefined) {
@@ -13,6 +14,8 @@ async function call(method, path, body) {
 }
 
 export const api = {
+  /** Any other access server route: { ok, status, data }. Used by the admin page. */
+  request: call,
   /** { authenticated, role }: role is null, 'user' or 'admin'. */
   me: () => call('GET', '/api/me'),
   login: password => call('POST', '/api/login', { password }),
