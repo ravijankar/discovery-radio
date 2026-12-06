@@ -55,14 +55,18 @@ check() {  # host page-file
   if curl -fsS --max-time 10 "http://$1/" | grep -q "$want"; then echo "  ok    $1 serves $want"
   else echo "  FAIL  $1 does not serve $want"; return 1; fi
 }
-module_check() {  # url: a shared module, reached through the wjc3/shared link on wjc3.home
+module_check() {  # url of a shared module
   if curl -fsS --max-time 10 -o /dev/null "$1"; then echo "  ok    $1"
   else echo "  FAIL  $1"; return 1; fi
 }
+redirect_check() {  # url expected-location: the retired WJC3 player's addresses (Caddy)
+  local got; got=$(curl -sS --max-time 10 -o /dev/null -w '%{redirect_url}' "$1")
+  if [[ $got == "$2" ]]; then echo "  ok    $1 -> $2"
+  else echo "  FAIL  $1 -> ${got:-no redirect} (expected $2)"; return 1; fi
+}
 bad=0
 check discovery.home index.html || bad=1
-check wjc3.home wjc3/index.html || bad=1
-module_check http://wjc3.home/shared/player-core.js || bad=1
+redirect_check http://wjc3.home/ 'http://discovery.home/#wjc3' || bad=1
 module_check http://discovery.home/shared/screens.js || bad=1
 [[ $bad == 0 ]] || die "pi5 pulled the new commit but a site isn't serving it (cached? Caddy down?)"
 say "Deployed $(git rev-parse --short HEAD)"

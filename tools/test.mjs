@@ -3,10 +3,10 @@
 //  - every JS file parses
 //  - cache-busting stamps are current (tools/stamp.mjs --check)
 //  - stations.js defines well-formed stations
-//  - wjc3/shared links to ../shared, and every shared import resolves
+//  - every shared import in app.js resolves
 //  - unit tests in tests/ (node:test)
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync, readdirSync, readlinkSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
@@ -23,7 +23,7 @@ const jsFiles = (dir, rel = '') => readdirSync(join(ROOT, dir, rel), { withFileT
   if (d.isDirectory()) return jsFiles(dir, r);
   return /\.m?js$/.test(d.name) ? [dir ? `${dir}/${r}` : r] : [];
 });
-const roots = ['app.js', 'stations.js', 'sw.js', 'wjc3/app.js'];
+const roots = ['app.js', 'stations.js', 'sw.js'];
 for (const rel of [...roots, ...jsFiles('shared'), ...jsFiles('tools'), ...jsFiles('tests')]) {
   try {
     execFileSync(process.execPath, ['--check', join(ROOT, rel)], { stdio: 'pipe' });
@@ -61,19 +61,17 @@ try {
   fail(`stations.js loads: ${e.message}`);
 }
 
-// 4. Shared modules reachable from wjc3/
+// 4. The player's shared imports resolve
 try {
-  const link = readlinkSync(join(ROOT, 'wjc3/shared'));
-  if (link !== '../shared') throw new Error(`points to ${link}`);
-  const missing = ['app.js', 'wjc3/app.js'].flatMap(page => {
+  const missing = ['app.js'].flatMap(page => {
     const src = readFileSync(join(ROOT, page), 'utf8');
     return [...src.matchAll(/from '(\.\/shared\/[^']+)'/g)].map(m => m[1])
       .filter(p => !existsSync(join(ROOT, dirname(page), p))).map(p => `${page}: ${p}`);
   });
   if (missing.length) throw new Error(`missing: ${missing.join(', ')}`);
-  ok('wjc3/shared links to ../shared; both players\' imports resolve');
+  ok('app.js shared imports resolve');
 } catch (e) {
-  fail(`wjc3/shared: ${e.message}`);
+  fail(`shared imports: ${e.message}`);
 }
 
 // 5. Unit tests

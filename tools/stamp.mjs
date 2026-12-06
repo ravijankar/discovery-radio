@@ -16,7 +16,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const PAGES = ['index.html', 'wjc3/index.html'];
+const PAGES = ['index.html'];
 const SW = 'sw.js';
 
 const hash = (...bufs) => {
@@ -36,8 +36,7 @@ function sharedModules(dir = SHARED) {
     d.isDirectory() ? sharedModules(join(dir, d.name)) : d.name.endsWith('.js') ? [join(dir, d.name)] : []);
 }
 
-// Keys and values are relative to the page; each page reaches shared/ as ./shared/
-// (wjc3/shared is a link to ../shared).
+// Keys and values are relative to the page, which reaches shared/ as ./shared/.
 function importMap() {
   const imports = {};
   for (const file of sharedModules().sort()) {

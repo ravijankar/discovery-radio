@@ -14,7 +14,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         webView = WKWebView(frame: .zero, configuration: config)
         webView.allowsBackForwardNavigationGestures = false
 
-        let url = URL(string: "https://wjc3.ravijankar.com?token=X1Hw-SiVqZl7DGIK0rKrOPoKNXUZ4ROK")!
+        let url = URL(string: "https://discovery.ravijankar.com/#wjc3")!
         webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData))
 
         window = NSWindow(
