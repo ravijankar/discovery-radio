@@ -34,13 +34,13 @@ Everything runs in the browser. There is no backend.
 |------|------|
 | `index.html` | App shell and layout — PHIL 9000 aesthetic with masthead, clocks, station list, control panel |
 | `stations.js` | `STATIONS` global object — all station metadata and stream URLs |
-| `app.js` | All runtime logic: playback engine, VU/signal meters, volume knob, station editor, clocks |
+| `app.js` | Main player, an ES module on `shared/`: station list and editor, library mode, bulletin, VOX, clocks |
 | `style.css` | Full dark-terminal visual theme |
 | `sw.js` | Service worker — caches app shell (cache name stamped by `tools/stamp.mjs`), passes through audio streams |
 | `manifest.json` | PWA manifest for installability |
 | `macos/DiscoveryRadio.swift` | macOS wrapper loading `https://discovery.ravijankar.com` |
 | `macos/WJC3Radio.swift` | macOS wrapper loading `https://wjc3.ravijankar.com` (700×920, narrower) |
-| `shared/` | Native ES modules shared by the players (v2 Phase 1): `player-core.js` (stream engine), `now-playing.js` (poller), `api.js` (access server client), `ui/knob.js`, `ui/meters.js`, `ui/log.js`; plus `screens.js` (classic script) |
+| `shared/` | Native ES modules shared by the players (v2 Phase 1): `player-core.js` (live-stream engine), `file-player.js` (library tracks and the bulletin: pause, seek, ended), `now-playing.js` (poller), `api.js` (access server client), `ui/knob.js`, `ui/meters.js`, `ui/log.js`; plus `screens.js` (classic script) |
 | `wjc3/shared` | Symlink to `../shared`: `wjc3.home` and `/player` serve only `wjc3/`, so this is how WJC3 reaches the shared modules. Keep it a relative link |
 | `tests/` | `node:test` unit tests for the shared modules (fake `<audio>`, mocked timers) |
 | `deploy.sh`, `tools/` | One-step deploy to pi5; `stamp.mjs` (cache-busting), `test.mjs` (all checks, including the unit tests) |
@@ -48,11 +48,13 @@ Everything runs in the browser. There is no backend.
 
 ## Key implementation details
 
-**WJC3 player** (`wjc3/app.js`) is a module built on `shared/`: `StreamPlayer` from `player-core.js` does connecting, retries (each source retried after 2 s and 5 s before the next), the stall watchdog and reconnects (3 in a row, refilled after 60 s of steady play), and posts one diagnostics record per attempt to `/api/diagnostics` (no query strings, so no tokens). The page only maps player states to the screen. SKIP needs a household or admin login: a 401 opens the inline login strip, and logging in retries the skip. The main player still has its own engine until Phase 2 moves it onto `shared/`.
+**WJC3 player** (`wjc3/app.js`) is a module built on `shared/`: `StreamPlayer` from `player-core.js` does connecting, retries (each source retried after 2 s and 5 s before the next), the stall watchdog and reconnects (3 in a row, refilled after 60 s of steady play), and posts one diagnostics record per attempt to `/api/diagnostics` (no query strings, so no tokens). The page only maps player states to the screen. SKIP needs a household or admin login: a 401 opens the inline login strip, and logging in retries the skip. 
 
-**Playback engine (main player)** (`app.js:284–394`): Multi-source fallback — `tryStream()` iterates `st.streams[]` in order, with a 12-second connect timeout per source. Does NOT set `crossOrigin` on the Audio element — doing so triggers CORS preflight and breaks streams that don't send `Access-Control-Allow-Origin: *`.
+**Main player** (`app.js`) is also a module on `shared/` (v2 Phase 2): each station gets a `StreamPlayer` (so stations get the same retries, watchdog, reconnects and diagnostics as WJC3), library tracks play through one `FilePlayer`, the bulletin through another. The bulletin stops the current source and then resumes it: a station from the top, a library track at the same position. WJC3's SKIP in the station list uses the same inline login as the WJC3 page. `STATIONS` comes from `stations.js`, still a classic script loaded first.
 
-**HLS handling**: `.m3u8` streams are skipped on browsers without native HLS support (Chrome, Firefox) and the next source in the array is tried automatically.
+**Audio elements**: never set `crossOrigin` — it triggers a CORS preflight and breaks streams that don't send `Access-Control-Allow-Origin: *`.
+
+**HLS handling**: `StreamPlayer` skips `.m3u8` sources on browsers without native HLS (Chrome, Firefox) and moves to the next source without retrying.
 
 **Station persistence**: User edits via the station editor modal are saved to `localStorage` under the key `phil_stations` and loaded on startup before `rebuildMainList()` is called. The built-in `stations.js` data is only used as the default when no saved data exists.
 

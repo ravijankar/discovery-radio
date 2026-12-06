@@ -149,3 +149,16 @@ test('volume uses a square curve and applies to the live element', () => {
   player.setVolume(2);
   assert.equal(player.volume, 1);
 });
+
+test('sources the browser cannot play are skipped without a try', () => {
+  make({ streams: ['https://a.test/live.m3u8', 'https://b.test/live.mp3'], canPlayUrl: u => !u.endsWith('.m3u8') }).start();
+  assert.equal(FakeAudio.all.length, 1);
+  assert.match(latest().src, /b\.test/);
+  assert.equal(reports.length, 0);
+});
+
+test('only unplayable sources: straight to fault', () => {
+  make({ streams: ['https://a.test/live.m3u8'], canPlayUrl: () => false }).start();
+  assert.equal(player.state, 'fault');
+  assert.equal(FakeAudio.all.length, 0);
+});

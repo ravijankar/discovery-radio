@@ -11,7 +11,20 @@
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="manifest" href="manifest.json">
   <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Orbitron:wght@400;700;900&family=Josefin+Sans:wght@300;400;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=46831ae3">
+  <!-- Versions for the shared modules: written by tools/stamp.mjs, don't edit by hand. -->
+  <script type="importmap" data-stamp>{
+    "imports": {
+      "./shared/api.js": "./shared/api.js?v=725692eb",
+      "./shared/file-player.js": "./shared/file-player.js?v=631c45e2",
+      "./shared/now-playing.js": "./shared/now-playing.js?v=48489cfc",
+      "./shared/player-core.js": "./shared/player-core.js?v=a2a34657",
+      "./shared/screens.js": "./shared/screens.js?v=abf63719",
+      "./shared/ui/knob.js": "./shared/ui/knob.js?v=99117afb",
+      "./shared/ui/log.js": "./shared/ui/log.js?v=de411d92",
+      "./shared/ui/meters.js": "./shared/ui/meters.js?v=6fda1e91"
+    }
+  }</script>
+  <link rel="stylesheet" href="style.css?v=eaef9f55">
 </head>
 <body>
 
@@ -173,6 +186,15 @@
         <button id="skipBtn" class="skip-btn">⬡ SKIP</button>
         <span id="skipFlash" style="font-size:0.55rem;letter-spacing:0.2em;margin-left:0.75rem;color:var(--green)"></span>
       </div>
+      <div class="login-strip" id="loginStrip" hidden>
+        <form id="loginForm" autocomplete="on">
+          <label for="loginPw">OPERATOR PASSWORD</label>
+          <input type="password" id="loginPw" name="password" autocomplete="current-password" required>
+          <button type="submit" class="skip-btn">ENTER</button>
+          <button type="button" class="skip-btn" id="loginCancel">CANCEL</button>
+        </form>
+        <div class="login-msg" id="loginMsg"></div>
+      </div>
     </div>
 
     <!-- SIGNAL METERS -->
@@ -309,7 +331,7 @@
 </div>
 
 <script src="stations.js?v=2d31bad1"></script>
-<script src="app.js?v=af4443d6"></script>
+<script type="module" src="app.js?v=8bb288c5"></script>
 <script src="shared/screens.js?v=abf63719"></script>
 <script>
   new DiscoveryScreen(document.getElementById('dScreen1')).start();

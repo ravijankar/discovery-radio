@@ -1,51 +1,50 @@
 // ═══════════════════════════════════════════
 //  DISCOVERY I — AUDIO RECEPTION SYSTEM
 //  app.js — Runtime Logic
+//  Playback, knob, meters, log and now-playing come from ./shared (v2 Phase 2).
 // ═══════════════════════════════════════════
+import { StreamPlayer } from './shared/player-core.js';
+import { FilePlayer } from './shared/file-player.js';
+import { createPoller } from './shared/now-playing.js';
+import { api } from './shared/api.js';
+import { createLog } from './shared/ui/log.js';
+import { createKnob } from './shared/ui/knob.js';
+import { createVU, createBarMeters } from './shared/ui/meters.js';
+// STATIONS is defined by stations.js, a classic script loaded before this module.
 
 // ── STATE ───────────────────────────────────
-let audio = null, currentStation = null, playing = false;
-let streamIndex = 0;
+// currentStation is the selected station, or a stand-in with call 'LIBRARY'
+// while a library track is selected.
+let currentStation = null;
 let currentVolume = 0.5;
-let nowPlayingTimer = null;
-let bulletinAudio = null, bulletinPlaying = false, preBulletinStation = null;
+let streamPlayer = null;   // StreamPlayer for the selected station (live streams)
+const filePlayer = new FilePlayer({ player: 'library', report: api.postDiagnostic });
+const bulletinPlayer = new FilePlayer({ player: 'bulletin', report: api.postDiagnostic });
+let bulletinPlaying = false, preBulletin = null;
 let lastBulletinHour = -1;
+const isLibrary = () => currentStation?.call === 'LIBRARY';
 
 // ── DOM REFS ─────────────────────────────────
-const philWrap    = document.getElementById('philWrap');
-const recvStat   = document.getElementById('recvStation');
-const recvDesc   = document.getElementById('recvDesc');
-const freqOut    = document.getElementById('freqReadout');
-const sigOut     = document.getElementById('sigReadout');
-const modeOut    = document.getElementById('modeReadout');
-const errorStrip = document.getElementById('errorStrip');
-const consoleOut = document.getElementById('consoleOut');
-const npwArtist  = document.getElementById('npwArtist');
-const npwTitle   = document.getElementById('npwTitle');
-const npwAlbum   = document.getElementById('npwAlbum');
-const npwArt     = document.getElementById('npwArt');
-const npwPlaceholder = document.getElementById('npwPlaceholder');
-const skipRow    = document.getElementById('skipRow');
-const skipBtn    = document.getElementById('skipBtn');
-const skipFlash  = document.getElementById('skipFlash');
+const $ = id => document.getElementById(id);
+const philWrap    = $('philWrap');
+const recvStat   = $('recvStation');
+const recvDesc   = $('recvDesc');
+const freqOut    = $('freqReadout');
+const sigOut     = $('sigReadout');
+const modeOut    = $('modeReadout');
+const errorStrip = $('errorStrip');
+const consoleOut = $('consoleOut');
+const npwArtist  = $('npwArtist');
+const npwTitle   = $('npwTitle');
+const npwAlbum   = $('npwAlbum');
+const npwArt     = $('npwArt');
+const npwPlaceholder = $('npwPlaceholder');
+const skipRow    = $('skipRow');
+const skipBtn    = $('skipBtn');
+const skipFlash  = $('skipFlash');
 
-function updateSkipBtn() {
-  const show = playing && currentStation?.call === 'WJC3';
-  skipRow.style.display = show ? '' : 'none';
-}
-
-skipBtn.addEventListener('click', async () => {
-  skipBtn.disabled = true;
-  const r = await fetch('/api/skip', { method: 'POST' }).catch(() => null);
-  skipBtn.disabled = false;
-  skipFlash.textContent = (r && r.ok) ? 'SKIPPED' : 'FAILED';
-  setTimeout(() => { skipFlash.textContent = ''; }, 2000);
-});
-
-// ── VU METERS ────────────────────────────────
-const vuL = document.getElementById('vuL');
-const vuR = document.getElementById('vuR');
-const vuBarsL = [], vuBarsR = [];
+// ── CONSOLE LOG, METERS, KNOB ────────────────
+const addLog = createLog(consoleOut, { max: 14, lineClass: 'console-line', tsClass: 'console-ts', autoscroll: true });
 
 function levelClass(i, total, h) {
   const pct = h / 28;
@@ -53,217 +52,108 @@ function levelClass(i, total, h) {
   if (pct > 0.6)  return 'l3';
   return (i / total) > 0.5 ? 'l2' : 'l1';
 }
+const vu = createVU([$('vuL'), $('vuR')], { bars: 20, level: levelClass });
+const meters = createBarMeters([
+  { bar: $('mSig'),   value: $('mSigVal'),   range: [75, 95] },
+  { bar: $('mBuf'),   value: $('mBufVal'),   range: [85, 97] },
+  { bar: $('mNoise'), value: $('mNoiseVal'), range: [2, 10], idle: 5 },
+]);
+const animateVU = on => vu.run(on);
+const animateMeters = on => meters.run(on);
 
-for (let i = 0; i < 20; i++) {
-  [vuL, vuR].forEach((container, ci) => {
-    const b = document.createElement('div');
-    b.className = 'vu-bar';
-    container.appendChild(b);
-    (ci === 0 ? vuBarsL : vuBarsR).push(b);
-  });
-}
-
-let vuTimer = null;
-function animateVU(on) {
-  clearInterval(vuTimer);
-  if (!on) {
-    [...vuBarsL, ...vuBarsR].forEach(b => { b.style.height = '3px'; b.className = 'vu-bar'; });
-    return;
-  }
-  vuTimer = setInterval(() => {
-    [vuBarsL, vuBarsR].forEach(bars => {
-      bars.forEach((b, i) => {
-        const h = Math.random() * 22 + 3;
-        b.style.height = h + 'px';
-        b.className = 'vu-bar ' + levelClass(i, bars.length, h);
-      });
-    });
-  }, 85);
-}
-
-// ── SIGNAL METERS ────────────────────────────
-let meterTimer = null;
-function animateMeters(on) {
-  clearInterval(meterTimer);
-  document.getElementById('mSig').style.width   = '0%';
-  document.getElementById('mBuf').style.width   = '0%';
-  document.getElementById('mNoise').style.width = '5%';
-  document.getElementById('mSigVal').textContent   = '0%';
-  document.getElementById('mBufVal').textContent   = '0%';
-  document.getElementById('mNoiseVal').textContent = '5%';
-  if (!on) return;
-  meterTimer = setInterval(() => {
-    const sig   = 75 + Math.random() * 20;
-    const buf   = 85 + Math.random() * 12;
-    const noise = 2  + Math.random() * 8;
-    document.getElementById('mSig').style.width    = sig   + '%';
-    document.getElementById('mBuf').style.width    = buf   + '%';
-    document.getElementById('mNoise').style.width  = noise + '%';
-    document.getElementById('mSigVal').textContent   = Math.round(sig)   + '%';
-    document.getElementById('mBufVal').textContent   = Math.round(buf)   + '%';
-    document.getElementById('mNoiseVal').textContent = Math.round(noise) + '%';
-  }, 1200);
-}
-
-// ── CONSOLE LOG ──────────────────────────────
-const logLines = [];
-function addLog(msg, cls = '') {
-  const ts = new Date().toISOString().substr(11, 8);
-  logLines.push({ ts, msg, cls });
-  if (logLines.length > 14) logLines.shift();
-  consoleOut.innerHTML = logLines.map(l =>
-    `<div class="console-line ${l.cls}"><span class="console-ts">${l.ts}</span><span>${l.msg}</span></div>`
-  ).join('');
-  consoleOut.scrollTop = consoleOut.scrollHeight;
-}
-
-// ── VOLUME KNOB ──────────────────────────────
-const knobEl     = document.getElementById('volKnob');
-const knobValEl  = document.getElementById('volKnobVal');
-const isHwKnob   = knobEl.tagName.toLowerCase() !== 'canvas';
-const knobCanvas = isHwKnob ? null : knobEl;
-const knobCtx    = isHwKnob ? null : knobEl.getContext('2d');
-const MIN_ANGLE  = 135;
-
-function knobAngleFromVol(v) {
-  return MIN_ANGLE + (v / 100) * 270;
-}
-
-function drawKnob(vol) {
-  if (isHwKnob) { knobEl.value = vol; return; }
-  const c   = knobCanvas;
-  const cx  = c.width  / 2;
-  const cy  = c.height / 2;
-  const r   = cx - 6;
-  const ctx = knobCtx;
-  ctx.clearRect(0, 0, c.width, c.height);
-
-  const startRad = MIN_ANGLE * Math.PI / 180;
-  const endRad   = (MIN_ANGLE + 270) * Math.PI / 180;
-  const valRad   = knobAngleFromVol(vol) * Math.PI / 180;
-
-  // Track (dim)
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, startRad, endRad, false);
-  ctx.strokeStyle = '#2a2a2a';
-  ctx.lineWidth   = 4;
-  ctx.lineCap     = 'round';
-  ctx.stroke();
-
-  // Value arc (amber)
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, startRad, valRad, false);
-  ctx.strokeStyle = vol > 0 ? '#d4820a' : '#333';
-  ctx.lineWidth   = 4;
-  ctx.lineCap     = 'round';
-  ctx.stroke();
-
-  // Tick marks
-  for (let i = 0; i <= 10; i++) {
-    const a  = (MIN_ANGLE + (i / 10) * 270) * Math.PI / 180;
-    const ir = r - 7;
-    const or = r - 2;
-    ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(a) * ir, cy + Math.sin(a) * ir);
-    ctx.lineTo(cx + Math.cos(a) * or, cy + Math.sin(a) * or);
-    ctx.strokeStyle = i * 10 <= vol ? '#7a4a05' : '#1e1e1e';
-    ctx.lineWidth   = i % 5 === 0 ? 2 : 1;
-    ctx.stroke();
-  }
-
-  // Knob body
-  const bodyR = r - 14;
-  const grad  = ctx.createRadialGradient(cx - bodyR * 0.2, cy - bodyR * 0.2, 1, cx, cy, bodyR);
-  grad.addColorStop(0, '#222');
-  grad.addColorStop(1, '#0a0a0a');
-  ctx.beginPath();
-  ctx.arc(cx, cy, bodyR, 0, Math.PI * 2);
-  ctx.fillStyle = grad;
-  ctx.fill();
-  ctx.strokeStyle = '#333';
-  ctx.lineWidth   = 1;
-  ctx.stroke();
-
-  // Pointer
-  const pa  = valRad;
-  const pr1 = bodyR * 0.3;
-  const pr2 = bodyR * 0.85;
-  ctx.beginPath();
-  ctx.moveTo(cx + Math.cos(pa) * pr1, cy + Math.sin(pa) * pr1);
-  ctx.lineTo(cx + Math.cos(pa) * pr2, cy + Math.sin(pa) * pr2);
-  ctx.strokeStyle = vol > 0 ? '#d4820a' : '#555';
-  ctx.lineWidth   = 2;
-  ctx.lineCap     = 'round';
-  ctx.stroke();
-
-  // Center dot
-  ctx.beginPath();
-  ctx.arc(cx, cy, 3, 0, Math.PI * 2);
-  ctx.fillStyle = '#444';
-  ctx.fill();
-}
-
-function setVolume(v) {
-  v = Math.max(0, Math.min(100, Math.round(v)));
-  currentVolume = v / 100;
-  document.getElementById('volSlider').value = v;
-  knobValEl.textContent = v + '%';
-  if (audio) audio.volume = Math.pow(currentVolume, 2);
-  if (bulletinAudio) bulletinAudio.volume = Math.pow(currentVolume, 2);
-  drawKnob(v);
-}
-
-if (isHwKnob) {
-  knobEl.addEventListener('change', e => setVolume(e.detail.value));
-} else {
-  // Knob drag
-  let knobDragging = false, knobDragStartY = 0, knobDragStartVol = 80;
-  knobCanvas.addEventListener('mousedown', e => {
-    knobDragging     = true;
-    knobDragStartY   = e.clientY;
-    knobDragStartVol = Math.round(currentVolume * 100);
-    e.preventDefault();
-  });
-  window.addEventListener('mousemove', e => {
-    if (!knobDragging) return;
-    setVolume(knobDragStartVol + (knobDragStartY - e.clientY) * 0.6);
-  });
-  window.addEventListener('mouseup', () => { knobDragging = false; });
-  knobCanvas.addEventListener('touchstart', e => {
-    knobDragging     = true;
-    knobDragStartY   = e.touches[0].clientY;
-    knobDragStartVol = Math.round(currentVolume * 100);
-    e.preventDefault();
-  }, { passive: false });
-  window.addEventListener('touchmove', e => {
-    if (!knobDragging) return;
-    setVolume(knobDragStartVol + (knobDragStartY - e.touches[0].clientY) * 0.6);
-  }, { passive: false });
-  window.addEventListener('touchend', () => { knobDragging = false; });
-  knobCanvas.addEventListener('wheel', e => {
-    e.preventDefault();
-    setVolume(Math.round(currentVolume * 100) + Math.sign(e.deltaY) * 3);
-  }, { passive: false });
-}
-
-// Sync hidden slider
-document.getElementById('volSlider').addEventListener('input', function () {
-  setVolume(parseInt(this.value));
+createKnob($('volKnob'), {
+  slider: $('volSlider'), label: $('volKnobVal'), initial: 50, bodyInset: 14,
+  onChange: v => {
+    currentVolume = v / 100;
+    streamPlayer?.setVolume(currentVolume);
+    filePlayer.setVolume(currentVolume);
+    bulletinPlayer.setVolume(currentVolume);
+  },
 });
 
-setVolume(50);
+// ── SKIP (WJC3 only; needs a household or admin login) ──
+const loginStrip = $('loginStrip'), loginForm = $('loginForm'), loginPw = $('loginPw'), loginMsg = $('loginMsg');
+
+function updateSkipBtn() {
+  const show = !!streamPlayer?.playing && currentStation?.call === 'WJC3';
+  skipRow.style.display = show ? '' : 'none';
+  if (!show) closeLogin();
+}
+
+function flashSkip(text, color = 'var(--green)') {
+  skipFlash.textContent = text;
+  skipFlash.style.color = color;
+  setTimeout(() => { skipFlash.textContent = ''; }, 2000);
+}
+
+async function skip() {
+  skipBtn.disabled = true;
+  const r = await api.skip().catch(() => ({ ok: false, status: 0 }));
+  skipBtn.disabled = false;
+  if (r.status === 401) {
+    flashSkip('LOGIN NEEDED', 'var(--amber)');
+    openLogin();
+    return;
+  }
+  flashSkip(r.ok ? 'SKIPPED' : 'FAILED', r.ok ? 'var(--green)' : 'var(--amber)');
+  if (r.ok) setTimeout(() => nowPlaying.pollNow(), 2500);
+}
+
+function openLogin() { loginMsg.textContent = ''; loginStrip.hidden = false; loginPw.focus(); }
+function closeLogin() { loginStrip.hidden = true; loginPw.value = ''; }
+
+skipBtn.addEventListener('click', skip);
+loginForm.addEventListener('submit', async e => {
+  e.preventDefault();
+  loginMsg.textContent = 'VERIFYING…';
+  const { ok, status } = await api.login(loginPw.value);
+  if (!ok) {
+    loginMsg.textContent = status === 429 ? 'TOO MANY ATTEMPTS — TRY LATER' : 'ACCESS DENIED';
+    loginPw.select();
+    return;
+  }
+  closeLogin();
+  addLog('OPERATOR AUTHENTICATED', 'ok');
+  skip();
+});
+$('loginCancel').addEventListener('click', closeLogin);
 
 // ── NOW PLAYING ──────────────────────────────
+// One poller; it follows the selected station, pauses while the tab is hidden
+// and backs off when the endpoint fails.
+let npStation = null;
+
+const nowPlaying = createPoller({
+  everyMs: 5000,
+  fetchNow: async () => {
+    const st = npStation;
+    const r = await fetch(st.nowPlayingUrl, { cache: 'no-store' });
+    if (!r.ok) throw new Error('now playing ' + r.status);
+    const data = await r.json();
+    let song = null;
+    if (st.nowPlayingUrl.includes('kexp.org')) {
+      const x = data?.results?.[0];
+      if (x) song = { artist: x.artist, title: x.song, album: x.album, art: x.thumbnail_uri };
+    } else {
+      const s = data?.now_playing?.song;   // AzuraCast
+      if (s) song = { artist: s.artist, title: s.title, album: s.album, art: s.art };
+    }
+    return { st, song };
+  },
+  onData: ({ st, song }) => {
+    if (song && currentStation === st) updateNpw(song.artist, song.title, song.album, song.art);
+  },
+});
+
 function startNowPlaying(st) {
   if (!st.nowPlayingUrl) return;
-  clearInterval(nowPlayingTimer);
-  pollNowPlaying(st);
-  nowPlayingTimer = setInterval(() => pollNowPlaying(st), 5000);
+  npStation = st;
+  nowPlaying.start();
 }
 
 function stopNowPlaying() {
-  clearInterval(nowPlayingTimer);
-  nowPlayingTimer = null;
+  nowPlaying.stop();
+  npStation = null;
 }
 
 function updateNpw(artist, title, album, artUrl) {
@@ -272,71 +162,38 @@ function updateNpw(artist, title, album, artUrl) {
   npwAlbum.textContent  = (album  || '').toUpperCase();
   const parts = [artist, title].filter(Boolean);
   if (parts.length) recvDesc.textContent = parts.join(' — ').toUpperCase();
-  if (artUrl) {
-    npwArt.src = artUrl;
-    npwArt.style.display = 'block';
-    npwPlaceholder.style.display = 'none';
-    npwArt.onerror = () => { npwArt.style.display = 'none'; npwPlaceholder.style.display = 'flex'; };
-  } else {
-    npwArt.style.display = 'none';
-    npwPlaceholder.style.display = 'flex';
-  }
+  showArt(artUrl);
 }
 
-function pollNowPlaying(st) {
-  if (currentStation?.call !== st.call || !st.nowPlayingUrl) return;
-
-  fetch(st.nowPlayingUrl, { cache: 'no-store' })
-    .then(r => r.json())
-    .then(data => {
-      if (currentStation?.call !== st.call) return;
-      let song;
-      if (st.nowPlayingUrl.includes('kexp.org')) {
-        const r = data?.results?.[0];
-        if (r) song = { artist: r.artist, title: r.song, album: r.album, art: r.thumbnail_uri };
-      } else {
-        // AzuraCast format
-        const s = data?.now_playing?.song;
-        if (s) song = { artist: s.artist, title: s.title, album: s.album, art: s.art };
-      }
-      if (song) updateNpw(song.artist, song.title, song.album, song.art);
-    })
-    .catch(() => {});
+function showArt(url) {
+  npwArt.style.display = url ? 'block' : 'none';
+  npwPlaceholder.style.display = url ? 'none' : 'flex';
+  if (!url) return;
+  npwArt.onerror = () => showArt(null);
+  npwArt.src = url;
 }
 
 function clearNpw() {
   npwArtist.textContent = '—';
   npwTitle.textContent  = '—';
   npwAlbum.textContent  = '';
-  npwArt.style.display  = 'none';
-  npwPlaceholder.style.display = 'flex';
+  showArt(null);
 }
 
-// ── PLAYBACK ENGINE ──────────────────────────
-// Multi-source fallback: tries each URL in st.streams[] in order.
-// Supports both direct streams and HLS (.m3u8) via native browser HLS.
+// ── PLAYBACK ─────────────────────────────────
+// Stations play through a StreamPlayer (retries, stall watchdog, reconnects,
+// diagnostics); library tracks and the bulletin through FilePlayers.
 
 philWrap.addEventListener('click', () => {
   if (bulletinPlaying) { stopBulletin(); return; }
-  if (currentStation?.call === 'LIBRARY' && audio) {
-    if (audio.paused) {
-      audio.play();
-      philWrap.classList.add('playing');
-    } else {
-      audio.pause();
-      philWrap.classList.remove('playing');
-    }
-    updateTransportBtn();
-    return;
-  }
-  if (playing || audio !== null) stopAll();
-  else if (currentStation) {
-    if (currentStation.call === 'LIBRARY') {
-      tryStream(currentStation, null, 0);
-    } else {
-      const card = document.querySelector(`[data-call="${currentStation.call}"]`);
-      if (card) tryStream(currentStation, card, 0);
-    }
+  if (isLibrary() && filePlayer.active) { filePlayer.toggle(); return; }
+  if (streamPlayer?.active) { stopAll(); return; }
+  if (!currentStation) return;
+  if (isLibrary()) {
+    if (currentLibraryContext) playLibraryTrack(currentLibraryContext);
+  } else {
+    const card = document.querySelector(`[data-call="${currentStation.call}"]`);
+    if (card) playStation(currentStation, card);
   }
 });
 
@@ -344,107 +201,41 @@ function allOff() {
   document.querySelectorAll('.station-item').forEach(el => el.classList.remove('active'));
 }
 
-function destroyAudio() {
-  if (audio) {
-    audio.pause();
-    audio.removeAttribute('src');
-    audio.load();
-    audio = null;
-  }
-  playing = false;
+function stopSources() {
+  if (streamPlayer) { streamPlayer.stop(); streamPlayer = null; }
+  filePlayer.stop();
 }
 
-function tryStream(st, card, idx) {
-  if (idx >= st.streams.length) { onAllFailed(st); return; }
+function newStreamPlayer(st) {
+  const p = new StreamPlayer({ streams: st.streams, player: 'discovery', report: api.postDiagnostic });
+  p.setVolume(currentVolume);
+  p.addEventListener('log', e => { if (p === streamPlayer) addLog(e.detail.msg, e.detail.cls); });
+  p.addEventListener('state', e => { if (p === streamPlayer) onStationState(st, e.detail.state); });
+  return p;
+}
 
-  const url = st.streams[idx];
-  addLog('TRYING SOURCE ' + (idx + 1) + '/' + st.streams.length + ': ' + url.split('/').pop().substring(0, 30), idx > 0 ? 'warn' : '');
-
-  destroyAudio();
-  audio = new Audio();
-  // NOTE: Do NOT set crossOrigin here. Setting crossOrigin='anonymous'
-  // triggers CORS preflight and blocks streams without ACAO:* header.
-  audio.volume  = Math.pow(currentVolume, 2);
-  audio.preload = 'none';
-
-  // Skip HLS on browsers without native support (Chrome, Firefox)
-  if (url.includes('.m3u8') && !audio.canPlayType('application/x-mpegURL') && !audio.canPlayType('application/vnd.apple.mpegurl')) {
-    addLog('HLS NOT SUPPORTED — SKIPPING: ' + url.split('/').pop().substring(0, 25), 'warn');
-    tryStream(st, card, idx + 1);
-    return;
-  }
-
-  audio.src = url;
-
-  // Timeout: if nothing plays within 12s, try next source
-  let connectTimer = setTimeout(() => {
-    if (!playing) {
-      addLog('TIMEOUT ON SOURCE ' + (idx + 1) + ' — TRYING NEXT', 'warn');
-      tryStream(st, card, idx + 1);
-    }
-  }, 12000);
-
-  audio.addEventListener('playing', () => {
-    clearTimeout(connectTimer);
-    playing = true;
-    streamIndex = idx;
-    updateSkipBtn();
+function onStationState(st, state) {
+  if (state === 'playing') {
     philWrap.classList.add('playing');
     sigOut.textContent  = 'LOCKED';
     modeOut.textContent = 'RECEIVING';
     errorStrip.classList.remove('show');
-    addLog('SIGNAL LOCKED: ' + st.call + ' [SOURCE ' + (idx + 1) + ']', 'ok');
     addLog('RX: ' + st.loc + ' / ' + st.freq, 'ok');
     animateVU(true);
     animateMeters(true);
-    startNowPlaying(st);
-  }, { once: true });
-
-  audio.addEventListener('ended', () => {
-    if (currentStation?.call !== 'LIBRARY') return;
-    advanceLibraryTrack();
-  }, { once: true });
-
-  // Persistent error handler — catches mid-stream drops after lock
-  audio.addEventListener('error', () => {
-    clearTimeout(connectTimer);
-    const code = audio?.error ? audio.error.code : '?';
-    if (!playing) {
-      addLog('SOURCE ' + (idx + 1) + ' FAULT (ERR ' + code + ') — ADVANCING', 'warn');
-      tryStream(st, card, idx + 1);
-    } else if (currentStation?.call === st.call && st.call !== 'LIBRARY') {
-      addLog('STREAM FAULT (ERR ' + code + ') — RECONNECTING', 'warn');
-      playing = false;
-      tryStream(st, card, 0);
-    }
-  });
-
-  // Stall watchdog — if audio stalls for >15s after lock, reconnect
-  let stallTimer = null;
-  audio.addEventListener('stalled', () => {
-    if (!playing) return;
-    clearTimeout(stallTimer);
-    stallTimer = setTimeout(() => {
-      if (playing && currentStation?.call === st.call && st.call !== 'LIBRARY') {
-        addLog('SIGNAL STALLED — RECONNECTING', 'warn');
-        playing = false;
-        tryStream(st, card, 0);
-      }
-    }, 15000);
-  });
-  audio.addEventListener('playing', () => clearTimeout(stallTimer));
-
-  audio.play().catch(err => {
-    clearTimeout(connectTimer);
-    if (!playing) {
-      addLog('PLAY REJECTED: ' + err.name + ' — TRYING NEXT', 'warn');
-      tryStream(st, card, idx + 1);
-    }
-  });
+  } else if (state === 'reconnecting') {
+    sigOut.textContent  = 'REACQUIRING';
+    modeOut.textContent = 'RECONNECTING';
+    animateVU(false);
+    animateMeters(false);
+  } else if (state === 'fault') {
+    onAllFailed(st);
+  }
+  updateSkipBtn();
 }
 
 function onAllFailed(st) {
-  destroyAudio();
+  stopSources();
   philWrap.classList.remove('playing');
   sigOut.textContent  = 'NONE';
   modeOut.textContent = 'FAULT';
@@ -453,6 +244,7 @@ function onAllFailed(st) {
   allOff(); animateVU(false); animateMeters(false);
   clearNpw();
   stopNowPlaying();
+  updateSkipBtn();
   if (st.call === 'LIBRARY') {
     recvStat.innerHTML   = 'LOAD ERROR<span class="recv-cursor"></span>';
     recvDesc.textContent = 'Track unavailable — check server';
@@ -460,20 +252,19 @@ function onAllFailed(st) {
   } else {
     recvStat.innerHTML   = 'SIGNAL LOST<span class="recv-cursor"></span>';
     recvDesc.textContent = 'All sources exhausted — station unavailable';
-    addLog('ALL SOURCES EXHAUSTED: ' + st.call, 'err');
     addLog('STATION MAY BE OFFLINE OR GEO-RESTRICTED', 'warn');
   }
 }
 
 function playStation(st, card) {
   errorStrip.classList.remove('show');
-  if (currentStation?.call === st.call && playing) { stopAll(); return; }
+  if (currentStation?.call === st.call && streamPlayer?.active) { stopAll(); return; }
   stopNowPlaying();
-  destroyAudio();
+  stopSources();
   allOff();
   clearLibraryActive();
+  stopLibraryProgress();
   currentStation = st;
-  startNowPlaying(st);
   card.classList.add('active');
   recvStat.innerHTML   = st.call + '<span class="recv-cursor"></span>';
   recvDesc.textContent = st.desc.toUpperCase();
@@ -485,50 +276,61 @@ function playStation(st, card) {
   npwArtist.textContent = st.name.toUpperCase();
   npwTitle.textContent  = 'ACQUIRING SIGNAL';
   npwAlbum.textContent  = '';
-  npwArt.style.display  = 'none';
-  npwPlaceholder.style.display = 'flex';
+  showArt(null);
   addLog('ACQUIRING: ' + st.call + ' — ' + st.name.substring(0, 25).toUpperCase(), 'hi');
   addLog(st.streams.length + ' SOURCE(S) AVAILABLE — INITIATING LOCK');
   speakAnnouncement(st);
-  tryStream(st, card, 0);
+  streamPlayer = newStreamPlayer(st);
+  streamPlayer.start();
+  startNowPlaying(st);
+}
+
+// ── BULLETIN ─────────────────────────────────
+// The bulletin stops whatever is playing (so it can't collide with a
+// reconnect), then resumes it: a station from the top, a library track from
+// where it was.
+bulletinPlayer.addEventListener('log', e => addLog(e.detail.msg, e.detail.cls));
+bulletinPlayer.addEventListener('state', e => {
+  if (!bulletinPlaying) return;
+  if (e.detail.state === 'ended') endBulletin();
+  else if (e.detail.state === 'fault') { addLog('BULLETIN UNAVAILABLE — RESUMING', 'err'); endBulletin(); }
+});
+
+function resetBulletinUi() {
+  $('bulletinBtn').classList.remove('active');
+  $('bulletinMeta').textContent = 'TOP OF HOUR · AUTO BROADCAST';
+  philWrap.classList.remove('playing');
+  animateVU(false); animateMeters(false);
 }
 
 function stopBulletin() {
-  if (bulletinAudio) {
-    bulletinAudio.pause();
-    bulletinAudio.removeAttribute('src');
-    bulletinAudio.load();
-    bulletinAudio = null;
-  }
   bulletinPlaying = false;
-  preBulletinStation = null;
-  document.getElementById('bulletinBtn').classList.remove('active');
-  document.getElementById('bulletinMeta').textContent = 'TOP OF HOUR · AUTO BROADCAST';
-  philWrap.classList.remove('playing');
+  preBulletin = null;
+  bulletinPlayer.stop();
+  resetBulletinUi();
   sigOut.textContent   = 'NONE';
   modeOut.textContent  = 'STANDBY';
   recvStat.innerHTML   = 'NO SIGNAL<span class="recv-cursor"></span>';
   recvDesc.textContent = 'Awaiting station selection';
   freqOut.textContent  = '-- -- -- --';
   errorStrip.classList.remove('show');
-  animateVU(false); animateMeters(false);
   clearNpw();
   addLog('BULLETIN TERMINATED', 'warn');
 }
 
 function playBulletin(auto) {
-  const savedStation = (playing && currentStation) ? currentStation : null;
-  const savedCard    = savedStation ? document.querySelector(`[data-call="${savedStation.call}"]`) : null;
-  preBulletinStation = savedStation ? { station: savedStation, card: savedCard } : null;
+  if (!isLibrary() && streamPlayer?.playing) {
+    preBulletin = { kind: 'station', station: currentStation, card: document.querySelector(`[data-call="${currentStation.call}"]`) };
+  } else if (isLibrary() && filePlayer.active && currentLibraryContext) {
+    preBulletin = { kind: 'library', ctx: currentLibraryContext, at: filePlayer.currentTime };
+  } else {
+    preBulletin = null;
+  }
 
-  stopAll();
+  stopAll(true);
   bulletinPlaying = true;
-  document.getElementById('bulletinBtn').classList.add('active');
-  document.getElementById('bulletinMeta').textContent = auto ? 'AUTO BROADCAST — TOP OF HOUR' : 'MANUAL INTERCEPT';
-
-  bulletinAudio = new Audio('/api/bulletin');
-  bulletinAudio.volume = Math.pow(currentVolume, 2);
-
+  $('bulletinBtn').classList.add('active');
+  $('bulletinMeta').textContent = auto ? 'AUTO BROADCAST — TOP OF HOUR' : 'MANUAL INTERCEPT';
   recvStat.innerHTML   = 'BULLETIN<span class="recv-cursor"></span>';
   recvDesc.textContent = 'DISCOVERY RADIO NEWS BULLETIN';
   freqOut.textContent  = 'BULLETIN';
@@ -539,44 +341,31 @@ function playBulletin(auto) {
   npwArtist.textContent = 'DISCOVERY RADIO';
   npwTitle.textContent  = 'NEWS BULLETIN';
   npwAlbum.textContent  = '';
-  npwArt.style.display  = 'none';
-  npwPlaceholder.style.display = 'flex';
+  showArt(null);
   addLog('BULLETIN INTERCEPT — DISCOVERY RADIO NEWS', 'hi');
-
-  function endBulletin() {
-    bulletinPlaying = false;
-    bulletinAudio = null;
-    document.getElementById('bulletinBtn').classList.remove('active');
-    document.getElementById('bulletinMeta').textContent = 'TOP OF HOUR · AUTO BROADCAST';
-    philWrap.classList.remove('playing');
-    animateVU(false); animateMeters(false);
-    if (preBulletinStation) {
-      const { station, card } = preBulletinStation;
-      preBulletinStation = null;
-      addLog('RESUMING: ' + station.call, 'ok');
-      if (card) playStation(station, card);
-      else if (station.call === 'LIBRARY' && currentLibraryContext) {
-        playLibraryTrack(currentLibraryContext);
-      }
-    } else {
-      stopAll();
-    }
-  }
-
-  bulletinAudio.addEventListener('ended', endBulletin, { once: true });
-  bulletinAudio.addEventListener('error', () => {
-    addLog('BULLETIN PLAYBACK ERROR — RESUMING', 'err');
-    endBulletin();
-  }, { once: true });
-
-  bulletinAudio.play().catch(err => {
-    addLog('BULLETIN UNAVAILABLE: ' + err.name, 'err');
-    endBulletin();
-  });
+  bulletinPlayer.play('/api/bulletin');
 }
 
-function stopAll() {
-  destroyAudio();
+function endBulletin() {
+  bulletinPlaying = false;
+  bulletinPlayer.stop();
+  resetBulletinUi();
+  const resume = preBulletin;
+  preBulletin = null;
+  if (!resume) { stopAll(true); return; }
+  if (resume.kind === 'station' && resume.card) {
+    addLog('RESUMING: ' + resume.station.call, 'ok');
+    playStation(resume.station, resume.card);
+  } else if (resume.kind === 'library') {
+    addLog('RESUMING ARCHIVE PLAYBACK', 'ok');
+    playLibraryTrack(resume.ctx, { startAt: resume.at });
+  } else {
+    stopAll(true);
+  }
+}
+
+function stopAll(quiet = false) {
+  stopSources();
   updateSkipBtn();
   philWrap.classList.remove('playing');
   sigOut.textContent   = 'NONE';
@@ -590,7 +379,7 @@ function stopAll() {
   stopNowPlaying();
   clearLibraryActive();
   stopLibraryProgress();
-  addLog('TRANSMISSION TERMINATED BY OPERATOR', 'warn');
+  if (!quiet) addLog('TRANSMISSION TERMINATED BY OPERATOR', 'warn');
 }
 
 // ── RENDER STATIONS ──────────────────────────
@@ -1157,67 +946,55 @@ function buildAlbumTrackItems(artist, album, tracks) {
   return elements;
 }
 
+function libraryComplete(msg) {
+  philWrap.classList.remove('playing');
+  sigOut.textContent  = 'COMPLETE';
+  modeOut.textContent = 'STANDBY';
+  animateVU(false);
+  animateMeters(false);
+  addLog(msg, 'ok');
+}
+
 function advanceLibraryTrack() {
-  if (!currentLibraryContext) {
-    playing = false;
-    philWrap.classList.remove('playing');
-    sigOut.textContent  = 'COMPLETE';
-    modeOut.textContent = 'STANDBY';
-    animateVU(false);
-    animateMeters(false);
-    addLog('TRACK COMPLETE', 'ok');
-    return;
-  }
+  if (!currentLibraryContext) { libraryComplete('TRACK COMPLETE'); return; }
   const { artist, album, tracks, trackIdx, elements } = currentLibraryContext;
   const nextIdx = trackIdx + 1;
   if (nextIdx >= tracks.length) {
-    playing = false;
-    philWrap.classList.remove('playing');
-    sigOut.textContent  = 'COMPLETE';
-    modeOut.textContent = 'STANDBY';
-    animateVU(false);
-    animateMeters(false);
-    if (activeLibraryItem) { activeLibraryItem.classList.remove('active'); activeLibraryItem = null; }
-    currentLibraryContext = null;
+    filePlayer.stop();
+    clearLibraryActive();
     stopLibraryProgress();
-    addLog('ALBUM COMPLETE', 'ok');
+    libraryComplete('ALBUM COMPLETE');
     return;
   }
   addLog('ADVANCING: TRACK ' + (nextIdx + 1) + ' OF ' + tracks.length);
   playLibraryTrack({ artist, album, tracks, trackIdx: nextIdx, elements });
 }
 
-function playLibraryTrack({ artist, album, tracks, trackIdx, elements }) {
+let libLocked = false;   // first 'playing' of the current track has been logged
+
+function playLibraryTrack({ artist, album, tracks, trackIdx, elements }, { startAt = 0 } = {}) {
   const filename = tracks[trackIdx];
   const el       = elements[trackIdx];
 
-  const isSame = currentStation?.call === 'LIBRARY' &&
-                 activeLibraryItem === el && playing;
-  if (isSame) { stopAll(); return; }
+  if (isLibrary() && activeLibraryItem === el && el && filePlayer.active) { stopAll(); return; }
 
   clearLibraryActive();
   activeLibraryItem = el;
   if (el) el.classList.add('active');
   currentLibraryContext = { artist, album, tracks, trackIdx, elements };
 
-  const parts    = [artist, album, filename].filter(Boolean).map(encodeURIComponent);
+  const parts     = [artist, album, filename].filter(Boolean).map(encodeURIComponent);
   const streamUrl = '/api/library/stream/' + parts.join('/');
-
-  const st = {
-    call:    'LIBRARY',
-    name:    artist,
-    loc:     album || 'LOCAL LIBRARY',
-    freq:    'FILE',
-    desc:    formatTrackName(filename),
-    tags:    [],
-    streams: [streamUrl],
-  };
 
   errorStrip.classList.remove('show');
   stopNowPlaying();
-  destroyAudio();
+  if (streamPlayer) { streamPlayer.stop(); streamPlayer = null; }
   allOff();
-  currentStation = st;
+  currentStation = {
+    call: 'LIBRARY', name: artist, loc: album || 'LOCAL LIBRARY', freq: 'FILE',
+    desc: formatTrackName(filename), tags: [], streams: [streamUrl],
+  };
+  updateSkipBtn();
 
   recvStat.innerHTML   = formatTrackName(filename).toUpperCase() + '<span class="recv-cursor"></span>';
   recvDesc.textContent = artist.toUpperCase() + (album ? ' — ' + album.toUpperCase() : '');
@@ -1230,23 +1007,48 @@ function playLibraryTrack({ artist, album, tracks, trackIdx, elements }) {
 
   npwArtist.textContent = artist.toUpperCase();
   npwTitle.textContent  = formatTrackName(filename).toUpperCase();
-  npwAlbum.textContent  = album.toUpperCase();
-  npwArt.style.display  = 'none';
-  npwPlaceholder.style.display = 'flex';
+  npwAlbum.textContent  = (album || '').toUpperCase();
+  showArt(null);
 
   addLog('ACCESSING ARCHIVE: ' + artist.substring(0, 22).toUpperCase(), 'hi');
   addLog('TRACK: ' + formatTrackName(filename).substring(0, 28).toUpperCase());
 
-  tryStream(st, null, 0);
+  libLocked = false;
+  filePlayer.play(streamUrl, { startAt });
   startLibraryProgress();
 }
 
+filePlayer.addEventListener('log', e => addLog(e.detail.msg, e.detail.cls));
+filePlayer.addEventListener('state', e => {
+  if (!isLibrary()) return;
+  const { state } = e.detail;
+  if (state === 'playing') {
+    philWrap.classList.add('playing');
+    sigOut.textContent  = 'LOCKED';
+    modeOut.textContent = 'RECEIVING';
+    errorStrip.classList.remove('show');
+    animateVU(true);
+    animateMeters(true);
+    if (!libLocked) { libLocked = true; addLog('ARCHIVE PLAYBACK LOCKED', 'ok'); }
+  } else if (state === 'paused') {
+    philWrap.classList.remove('playing');
+    modeOut.textContent = 'PAUSED';
+    animateVU(false);
+    animateMeters(false);
+  } else if (state === 'ended') {
+    advanceLibraryTrack();
+  } else if (state === 'fault') {
+    onAllFailed(currentStation);
+  }
+  updateTransportBtn();
+});
+
 // ── LIBRARY PROGRESS BAR ──────────────────────
-const libProgressRow   = document.getElementById('libProgressRow');
-const libProgressTrack = document.getElementById('libProgressTrack');
-const libProgressFill  = document.getElementById('libProgressFill');
-const libElapsed       = document.getElementById('libElapsed');
-const libDuration      = document.getElementById('libDuration');
+const libProgressRow   = $('libProgressRow');
+const libProgressTrack = $('libProgressTrack');
+const libProgressFill  = $('libProgressFill');
+const libElapsed       = $('libElapsed');
+const libDuration      = $('libDuration');
 
 function fmtTime(s) {
   if (!isFinite(s) || s < 0) return '—';
@@ -1268,61 +1070,44 @@ function stopLibraryProgress() {
   libDuration.textContent      = '—';
 }
 
-// Poll timeupdate via interval (avoids stale audio ref issues)
 setInterval(() => {
-  if (!audio || currentStation?.call !== 'LIBRARY') return;
-  const cur = audio.currentTime, dur = audio.duration;
+  if (!isLibrary() || !filePlayer.active) return;
+  const cur = filePlayer.currentTime, dur = filePlayer.duration;
   libElapsed.textContent = fmtTime(cur);
   libDuration.textContent = fmtTime(dur);
-  libProgressFill.style.width = (isFinite(dur) && dur > 0)
-    ? (cur / dur * 100) + '%' : '0%';
-  updateTransportBtn();
+  libProgressFill.style.width = (isFinite(dur) && dur > 0) ? (cur / dur * 100) + '%' : '0%';
 }, 500);
 
 libProgressTrack.addEventListener('click', e => {
-  if (!audio || currentStation?.call !== 'LIBRARY') return;
-  const dur = audio.duration;
+  if (!isLibrary() || !filePlayer.active) return;
+  const dur = filePlayer.duration;
   if (!isFinite(dur) || dur <= 0) return;
   const rect = libProgressTrack.getBoundingClientRect();
-  audio.currentTime = ((e.clientX - rect.left) / rect.width) * dur;
+  filePlayer.seek(((e.clientX - rect.left) / rect.width) * dur);
 });
 
-const libPlayPauseBtn = document.getElementById('libPlayPauseBtn');
-const libPrevBtn      = document.getElementById('libPrevBtn');
-const libNextBtn      = document.getElementById('libNextBtn');
+const libPlayPauseBtn = $('libPlayPauseBtn');
+const libPrevBtn      = $('libPrevBtn');
+const libNextBtn      = $('libNextBtn');
 
 function updateTransportBtn() {
-  if (!audio || currentStation?.call !== 'LIBRARY') return;
-  libPlayPauseBtn.textContent = audio.paused ? '▶' : '⏸';
+  if (!isLibrary()) return;
+  libPlayPauseBtn.textContent = filePlayer.state === 'paused' ? '▶' : '⏸';
 }
 
 libPlayPauseBtn.addEventListener('click', () => {
-  if (!audio || currentStation?.call !== 'LIBRARY') return;
-  if (audio.paused) {
-    audio.play();
-    philWrap.classList.add('playing');
-  } else {
-    audio.pause();
-    philWrap.classList.remove('playing');
-  }
-  updateTransportBtn();
+  if (isLibrary() && filePlayer.active) filePlayer.toggle();
 });
 
 libPrevBtn.addEventListener('click', () => {
   if (!currentLibraryContext) return;
+  if (filePlayer.currentTime > 3) { filePlayer.seek(0); return; }
   const { artist, album, tracks, trackIdx, elements } = currentLibraryContext;
-  if (audio && audio.currentTime > 3) {
-    audio.currentTime = 0;
-    return;
-  }
-  const prevIdx = trackIdx - 1;
-  if (prevIdx < 0) return;
-  playLibraryTrack({ artist, album, tracks, trackIdx: prevIdx, elements });
+  if (trackIdx > 0) playLibraryTrack({ artist, album, tracks, trackIdx: trackIdx - 1, elements });
 });
 
 libNextBtn.addEventListener('click', () => {
-  if (!currentLibraryContext) return;
-  advanceLibraryTrack();
+  if (currentLibraryContext) advanceLibraryTrack();
 });
 
 // Mode toggle

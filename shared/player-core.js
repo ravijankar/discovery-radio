@@ -19,6 +19,17 @@
 // from an old <audio> element (AbortError from play(), error events, timers)
 // see a stale id and do nothing.
 
+// HLS (.m3u8) plays natively only in Safari; elsewhere such sources are skipped.
+let hlsNative;
+export function defaultCanPlayUrl(url) {
+  if (!/\.m3u8(\?|$)/i.test(url)) return true;
+  if (hlsNative === undefined) {
+    const el = typeof document !== 'undefined' ? document.createElement('audio') : null;
+    hlsNative = !!(el && (el.canPlayType('application/vnd.apple.mpegurl') || el.canPlayType('application/x-mpegURL')));
+  }
+  return hlsNative;
+}
+
 const TRACKED_EVENTS = ['loadstart', 'loadedmetadata', 'canplay', 'playing', 'waiting', 'stalled', 'error', 'ended'];
 const MAX_EVENTS = 30;
 
@@ -34,12 +45,13 @@ export class StreamPlayer extends EventTarget {
     maxReconnects = 3,
     stablePlayMs = 60000,
     createAudio = () => new Audio(),
+    canPlayUrl = defaultCanPlayUrl,     // false = skip this source without trying it
     report = null,                      // (record) => void, e.g. api.postDiagnostic
   }) {
     super();
     if (!streams?.length) throw new Error('StreamPlayer needs at least one stream');
     Object.assign(this, { streams, player, buildUrl, retryDelays, connectTimeoutMs, stallTimeoutMs,
-      watchdogEveryMs, maxReconnects, stablePlayMs, createAudio, report });
+      watchdogEveryMs, maxReconnects, stablePlayMs, createAudio, canPlayUrl, report });
     this.state = 'idle';
     this.volume = 0.5;
     this._audio = null;
@@ -107,6 +119,11 @@ export class StreamPlayer extends EventTarget {
     const stale = () => myAttempt !== this._attemptId;
     const base = this.streams[idx];
     const n = this.streams.length;
+    if (!this.canPlayUrl(base)) {
+      this._log(`HLS NOT SUPPORTED — SKIPPING SOURCE ${idx + 1}`, 'warn');
+      this._try(idx + 1, 1);
+      return;
+    }
     this._log(`TRYING SOURCE ${idx + 1}/${n}${tryNo > 1 ? ` (TRY ${tryNo})` : ''}: ${base.split('/').pop().substring(0, 35)}`,
       idx > 0 || tryNo > 1 ? 'warn' : '');
 

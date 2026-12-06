@@ -65,11 +65,13 @@ try {
 try {
   const link = readlinkSync(join(ROOT, 'wjc3/shared'));
   if (link !== '../shared') throw new Error(`points to ${link}`);
-  const src = readFileSync(join(ROOT, 'wjc3/app.js'), 'utf8');
-  const missing = [...src.matchAll(/from '(\.\/shared\/[^']+)'/g)].map(m => m[1])
-    .filter(p => !existsSync(join(ROOT, 'wjc3', p)));
+  const missing = ['app.js', 'wjc3/app.js'].flatMap(page => {
+    const src = readFileSync(join(ROOT, page), 'utf8');
+    return [...src.matchAll(/from '(\.\/shared\/[^']+)'/g)].map(m => m[1])
+      .filter(p => !existsSync(join(ROOT, dirname(page), p))).map(p => `${page}: ${p}`);
+  });
   if (missing.length) throw new Error(`missing: ${missing.join(', ')}`);
-  ok('wjc3/shared links to ../shared; imports resolve');
+  ok('wjc3/shared links to ../shared; both players\' imports resolve');
 } catch (e) {
   fail(`wjc3/shared: ${e.message}`);
 }
