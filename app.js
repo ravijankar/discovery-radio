@@ -5,6 +5,7 @@
 // ═══════════════════════════════════════════
 import { StreamPlayer } from './shared/player-core.js';
 import { FilePlayer } from './shared/file-player.js';
+import { music, Queue, shuffled } from './shared/music.js';
 import { createPoller } from './shared/now-playing.js';
 import { api } from './shared/api.js';
 import { createLog } from './shared/ui/log.js';
@@ -191,7 +192,7 @@ philWrap.addEventListener('click', () => {
   if (streamPlayer?.active) { stopAll(); return; }
   if (!currentStation) return;
   if (isLibrary()) {
-    if (currentLibraryContext) playLibraryTrack(currentLibraryContext);
+    if (queue.current) playQueue({ startAt: resumeAt });
   } else {
     playStation(currentStation, document.querySelector(`[data-call="${currentStation.call}"]`));
   }
@@ -262,9 +263,9 @@ function playStation(st, card) {
   stopNowPlaying();
   stopSources();
   allOff();
-  clearLibraryActive();
   stopLibraryProgress();
   currentStation = st;
+  refreshLibraryPlaying();
   card?.classList.add('active');
   recvStat.innerHTML   = st.call + '<span class="recv-cursor"></span>';
   recvDesc.textContent = st.desc.toUpperCase();
@@ -321,14 +322,15 @@ function stopBulletin() {
 function playBulletin(auto) {
   if (!isLibrary() && streamPlayer?.playing) {
     preBulletin = { kind: 'station', station: currentStation, card: document.querySelector(`[data-call="${currentStation.call}"]`) };
-  } else if (isLibrary() && filePlayer.active && currentLibraryContext) {
-    preBulletin = { kind: 'library', ctx: currentLibraryContext, at: filePlayer.currentTime };
+  } else if (isLibrary() && filePlayer.active && queue.current) {
+    preBulletin = { kind: 'library', at: filePlayer.currentTime };
   } else {
     preBulletin = null;
   }
 
   stopAll(true);
   bulletinPlaying = true;
+  updateResume();
   $('bulletinBtn').classList.add('active');
   $('bulletinMeta').textContent = auto ? 'AUTO BROADCAST — TOP OF HOUR' : 'MANUAL INTERCEPT';
   recvStat.innerHTML   = 'BULLETIN<span class="recv-cursor"></span>';
@@ -349,6 +351,7 @@ function playBulletin(auto) {
 function endBulletin() {
   bulletinPlaying = false;
   bulletinPlayer.stop();
+  updateResume();
   resetBulletinUi();
   const resume = preBulletin;
   preBulletin = null;
@@ -358,7 +361,7 @@ function endBulletin() {
     playStation(resume.station, resume.card);
   } else if (resume.kind === 'library') {
     addLog('RESUMING ARCHIVE PLAYBACK', 'ok');
-    playLibraryTrack(resume.ctx, { startAt: resume.at });
+    playQueue({ startAt: resume.at });
   } else {
     stopAll(true);
   }
@@ -377,8 +380,8 @@ function stopAll(quiet = false) {
   allOff(); animateVU(false); animateMeters(false);
   clearNpw();
   stopNowPlaying();
-  clearLibraryActive();
   stopLibraryProgress();
+  refreshLibraryPlaying();
   if (!quiet) addLog('TRANSMISSION TERMINATED BY OPERATOR', 'warn');
 }
 
@@ -773,177 +776,93 @@ setInterval(() => {
 }, 5000);
 
 // ── LIBRARY MODE ─────────────────────────────
-let libraryData           = null;
-let activeLibraryItem     = null;
-let currentLibraryContext = null;
-let selectedLibraryArtist = null;
+// The music library comes from Navidrome through /api/music, which needs a
+// household or admin login. Each view has an address under #library:
+//   #library (albums A–Z by artist)   #library/recent   #library/artists
+//   #library/artist/<id>   #library/album/<id>   #library/search/<words>   #library/queue
+// Playback: one Queue; the library FilePlayer plays queue.current and buffers
+// the next track in the last 20 s so it starts without a gap. The queue and
+// the position are saved in localStorage and offered as RESUME next time.
+const QUEUE_KEY = 'discovery_library_queue';
+const savedQueue = (() => { try { return JSON.parse(localStorage.getItem(QUEUE_KEY)) || {}; } catch { return {}; } })();
+const queue = Queue.from(savedQueue);
+let resumeAt = savedQueue.at || 0;          // where RESUME starts the current song (seconds)
+let libLocked = false;                      // Navidrome told this song is playing
+let libLoggedLock = false;                  // first 'playing' of this load logged
+let libSub = null;                          // the #library/... route on screen
+let libRenderId = 0;                        // newest render wins
+const libLists = new Map();                 // song lists the screen's buttons act on
+const libBody = $('libBody'), libSearch = $('libSearch');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const enc = encodeURIComponent;
 
-function clearLibraryActive() {
-  if (activeLibraryItem) { activeLibraryItem.classList.remove('active'); activeLibraryItem = null; }
-  currentLibraryContext = null;
+function saveQueue() {
+  if (isLibrary() && filePlayer.active) resumeAt = Math.floor(filePlayer.currentTime);
+  try { localStorage.setItem(QUEUE_KEY, JSON.stringify({ ...queue.toJSON(), at: resumeAt })); } catch { /* full or blocked */ }
+  $('libQueueCount').textContent = queue.length || '';
+  updateResume();
 }
 
-function formatTrackName(filename) {
-  return filename
-    .replace(/\.[^.]+$/, '')
-    .replace(/_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, '')
-    .replace(/^\d{1,3}[\s\-_.]+/, '')
-    .trim();
+function updateResume() {
+  const song = queue.current;
+  const show = !!song && !(isLibrary() && (filePlayer.active || bulletinPlaying));
+  $('libResume').hidden = !show;
+  if (show) $('libResumeText').textContent = `${song.title} — ${song.artist || ''}${resumeAt ? ' · ' + fmtTime(resumeAt) : ''}`;
 }
 
-async function loadLibrary() {
-  const artistCol = document.getElementById('libArtistsCol');
-  const detailCol = document.getElementById('libDetailCol');
-  artistCol.innerHTML = '<div class="lib-status">SCANNING MEDIA ARCHIVE...</div>';
-  detailCol.innerHTML = '';
-  try {
-    const r = await fetch('/api/library');
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    libraryData = await r.json();
-    renderLibrary(libraryData);
-    addLog('ARCHIVE INDEXED: ' + libraryData.length + ' ARTISTS', 'ok');
-  } catch (e) {
-    artistCol.innerHTML = '<div class="lib-status lib-err">ARCHIVE UNAVAILABLE</div>';
-    addLog('LIBRARY FETCH FAILED: ' + e.message, 'err');
-  }
+// Highlight the song that is playing, wherever it appears on screen.
+function refreshLibraryPlaying() {
+  const id = isLibrary() && filePlayer.active ? queue.current?.id : null;
+  libBody.querySelectorAll('.lib2-track[data-song]').forEach(el => el.classList.toggle('playing', !!id && el.dataset.song === id));
+  libBody.querySelectorAll('.lib2-track[data-qi]').forEach(el => el.classList.toggle('current', +el.dataset.qi === queue.index));
+  updateResume();
 }
 
-function renderLibrary(artists) {
-  const artistCol = document.getElementById('libArtistsCol');
-  const detailCol = document.getElementById('libDetailCol');
-  const query = (document.getElementById('libSearchInput')?.value || '').toLowerCase();
+// ── playback ──
+function playQueue({ startAt = 0 } = {}) {
+  const song = queue.current;
+  if (!song) return;
+  resumeAt = startAt;
+  const url = music.streamUrl(song.id);
+  errorStrip.classList.remove('show');
+  stopNowPlaying();
+  if (streamPlayer) { streamPlayer.stop(); streamPlayer = null; }
+  allOff();
+  currentStation = { call: 'LIBRARY', name: song.artist || '', loc: song.album || 'LIBRARY', freq: 'FILE',
+    desc: song.title, tags: [], streams: [url] };
+  updateSkipBtn();
 
-  const filtered = query
-    ? artists.filter(a =>
-        a.name.toLowerCase().includes(query) ||
-        a.albums.some(al =>
-          al.name.toLowerCase().includes(query) ||
-          al.tracks.some(t => formatTrackName(t).toLowerCase().includes(query))
-        )
-      )
-    : artists;
+  recvStat.innerHTML   = esc(song.title.toUpperCase()) + '<span class="recv-cursor"></span>';
+  freqOut.textContent  = 'FILE';
+  sigOut.textContent   = 'LOADING';
+  modeOut.textContent  = 'BUFFERING';
+  philWrap.classList.remove('playing');
+  animateVU(false); animateMeters(false);
+  updateNpw(song.artist, song.title, song.album, music.coverUrl(song.coverArt, 300));
+  addLog('ACCESSING ARCHIVE: ' + (song.artist || '').substring(0, 22).toUpperCase(), 'hi');
+  addLog(`TRACK ${queue.index + 1}/${queue.length}: ` + song.title.substring(0, 26).toUpperCase());
 
-  document.getElementById('libArtistCount').textContent = filtered.length + ' ARTISTS';
-
-  artistCol.innerHTML = '';
-  if (!filtered.length) {
-    artistCol.innerHTML = '<div class="lib-status">NO MATCHES</div>';
-    detailCol.innerHTML = '<div class="lib-status">NO MATCHES</div>';
-    return;
-  }
-
-  filtered.forEach(artist => {
-    const row = document.createElement('div');
-    row.className = 'lib-artist-row' + (selectedLibraryArtist === artist.name ? ' selected' : '');
-    const totalTracks = artist.albums.reduce((n, a) => n + a.tracks.length, 0);
-    row.innerHTML =
-      `<div class="lib-artist-row-name">${artist.name}</div>` +
-      `<div class="lib-artist-row-meta">${artist.albums.length} ALB · ${totalTracks} TRK</div>`;
-    row.addEventListener('click', () => selectLibraryArtist(artist, query));
-    artistCol.appendChild(row);
-  });
-
-  // Re-render detail if artist still in filtered set
-  if (selectedLibraryArtist) {
-    const still = filtered.find(a => a.name === selectedLibraryArtist);
-    if (still) renderArtistDetail(still, query);
-    else {
-      selectedLibraryArtist = null;
-      detailCol.innerHTML = '<div class="lib-status">SELECT AN ARTIST</div>';
-    }
-  } else if (filtered.length === 1) {
-    selectLibraryArtist(filtered[0], query);
-  }
+  libLoggedLock = false;
+  libLocked = startAt > 0;    // a resumed song was already announced to Navidrome
+  filePlayer.play(url, { startAt });
+  startLibraryProgress();
+  saveQueue();
+  refreshLibraryPlaying();
 }
 
-function selectLibraryArtist(artist, query) {
-  selectedLibraryArtist = artist.name;
-  document.querySelectorAll('.lib-artist-row').forEach(r => {
-    const name = r.querySelector('.lib-artist-row-name')?.textContent;
-    r.classList.toggle('selected', name === artist.name);
-  });
-  renderArtistDetail(artist, query || '');
+// Counts a play in Navidrome once most of a song was heard.
+function scrobbleIfHeard(force = false) {
+  const song = queue.current;
+  if (!song || !isLibrary()) return;
+  const t = filePlayer.currentTime, d = filePlayer.duration || song.duration || 0;
+  if (force || (d && t >= Math.min(d / 2, 240))) music.scrobble(song.id, true);
 }
 
-function renderArtistDetail(artist, query) {
-  const detailCol = document.getElementById('libDetailCol');
-  detailCol.innerHTML = '';
-  clearLibraryActive();
-
-  let albums = artist.albums;
-  if (query && !artist.name.toLowerCase().includes(query)) {
-    albums = albums.map(al => {
-      if (al.name.toLowerCase().includes(query)) return al;
-      const tracks = al.tracks.filter(t => formatTrackName(t).toLowerCase().includes(query));
-      return tracks.length ? { ...al, tracks } : null;
-    }).filter(Boolean);
-  }
-
-  const autoExpand = !!query;
-
-  albums.forEach(album => {
-    const section = document.createElement('div');
-    section.className = 'lib-album-section';
-
-    const elements = buildAlbumTrackItems(artist.name, album.name, album.tracks);
-
-    const hdr = document.createElement('div');
-    hdr.className = 'lib-album-header';
-
-    const expandIcon = document.createElement('span');
-    expandIcon.className = 'lib-expand-icon';
-    expandIcon.textContent = autoExpand ? '▼' : '▶';
-
-    const nameEl = document.createElement('span');
-    nameEl.className = 'lib-album-name';
-    nameEl.textContent = album.name || artist.name;
-
-    const metaEl = document.createElement('span');
-    metaEl.className = 'lib-album-meta';
-    metaEl.textContent = album.tracks.length + ' TRK';
-
-    const playBtn = document.createElement('button');
-    playBtn.className = 'lib-play-album-btn';
-    playBtn.textContent = '▶ ALL';
-    playBtn.addEventListener('click', e => {
-      e.stopPropagation();
-      playLibraryTrack({ artist: artist.name, album: album.name, tracks: album.tracks, trackIdx: 0, elements });
-    });
-
-    hdr.appendChild(expandIcon);
-    hdr.appendChild(nameEl);
-    hdr.appendChild(metaEl);
-    hdr.appendChild(playBtn);
-
-    const trackList = document.createElement('div');
-    trackList.style.display = autoExpand ? 'block' : 'none';
-    elements.forEach(el => trackList.appendChild(el));
-
-    hdr.addEventListener('click', () => {
-      const open = trackList.style.display !== 'none';
-      trackList.style.display = open ? 'none' : 'block';
-      expandIcon.textContent = open ? '▶' : '▼';
-    });
-
-    section.appendChild(hdr);
-    section.appendChild(trackList);
-    detailCol.appendChild(section);
-  });
-}
-
-function buildAlbumTrackItems(artist, album, tracks) {
-  const elements = [];
-  tracks.forEach((track, i) => {
-    const el = document.createElement('div');
-    el.className = 'lib-track';
-    el.innerHTML =
-      `<span class="lib-track-num">${String(i + 1).padStart(2, '0')}</span>` +
-      `<span class="lib-track-name">${formatTrackName(track).toUpperCase()}</span>`;
-    el.addEventListener('click', () =>
-      playLibraryTrack({ artist, album, tracks, trackIdx: i, elements }));
-    elements.push(el);
-  });
-  return elements;
+function playQueueNext() {
+  if (!queue.hasNext) return false;
+  queue.next();
+  playQueue();
+  return true;
 }
 
 function libraryComplete(msg) {
@@ -953,69 +872,6 @@ function libraryComplete(msg) {
   animateVU(false);
   animateMeters(false);
   addLog(msg, 'ok');
-}
-
-function advanceLibraryTrack() {
-  if (!currentLibraryContext) { libraryComplete('TRACK COMPLETE'); return; }
-  const { artist, album, tracks, trackIdx, elements } = currentLibraryContext;
-  const nextIdx = trackIdx + 1;
-  if (nextIdx >= tracks.length) {
-    filePlayer.stop();
-    clearLibraryActive();
-    stopLibraryProgress();
-    libraryComplete('ALBUM COMPLETE');
-    return;
-  }
-  addLog('ADVANCING: TRACK ' + (nextIdx + 1) + ' OF ' + tracks.length);
-  playLibraryTrack({ artist, album, tracks, trackIdx: nextIdx, elements });
-}
-
-let libLocked = false;   // first 'playing' of the current track has been logged
-
-function playLibraryTrack({ artist, album, tracks, trackIdx, elements }, { startAt = 0 } = {}) {
-  const filename = tracks[trackIdx];
-  const el       = elements[trackIdx];
-
-  if (isLibrary() && activeLibraryItem === el && el && filePlayer.active) { stopAll(); return; }
-
-  clearLibraryActive();
-  activeLibraryItem = el;
-  if (el) el.classList.add('active');
-  currentLibraryContext = { artist, album, tracks, trackIdx, elements };
-
-  const parts     = [artist, album, filename].filter(Boolean).map(encodeURIComponent);
-  const streamUrl = '/api/library/stream/' + parts.join('/');
-
-  errorStrip.classList.remove('show');
-  stopNowPlaying();
-  if (streamPlayer) { streamPlayer.stop(); streamPlayer = null; }
-  allOff();
-  currentStation = {
-    call: 'LIBRARY', name: artist, loc: album || 'LOCAL LIBRARY', freq: 'FILE',
-    desc: formatTrackName(filename), tags: [], streams: [streamUrl],
-  };
-  updateSkipBtn();
-
-  recvStat.innerHTML   = formatTrackName(filename).toUpperCase() + '<span class="recv-cursor"></span>';
-  recvDesc.textContent = artist.toUpperCase() + (album ? ' — ' + album.toUpperCase() : '');
-  freqOut.textContent  = 'FILE';
-  sigOut.textContent   = 'LOADING';
-  modeOut.textContent  = 'BUFFERING';
-  philWrap.classList.remove('playing');
-  animateVU(false);
-  animateMeters(false);
-
-  npwArtist.textContent = artist.toUpperCase();
-  npwTitle.textContent  = formatTrackName(filename).toUpperCase();
-  npwAlbum.textContent  = (album || '').toUpperCase();
-  showArt(null);
-
-  addLog('ACCESSING ARCHIVE: ' + artist.substring(0, 22).toUpperCase(), 'hi');
-  addLog('TRACK: ' + formatTrackName(filename).substring(0, 28).toUpperCase());
-
-  libLocked = false;
-  filePlayer.play(streamUrl, { startAt });
-  startLibraryProgress();
 }
 
 filePlayer.addEventListener('log', e => addLog(e.detail.msg, e.detail.cls));
@@ -1029,19 +885,307 @@ filePlayer.addEventListener('state', e => {
     errorStrip.classList.remove('show');
     animateVU(true);
     animateMeters(true);
-    if (!libLocked) { libLocked = true; addLog('ARCHIVE PLAYBACK LOCKED', 'ok'); }
+    if (!libLocked) {
+      libLocked = true;
+      if (queue.current) music.scrobble(queue.current.id, false);   // "now playing"
+    }
+    if (!libLoggedLock) { libLoggedLock = true; addLog('ARCHIVE PLAYBACK LOCKED', 'ok'); }
   } else if (state === 'paused') {
     philWrap.classList.remove('playing');
     modeOut.textContent = 'PAUSED';
     animateVU(false);
     animateMeters(false);
+    saveQueue();
   } else if (state === 'ended') {
-    advanceLibraryTrack();
+    scrobbleIfHeard(true);
+    if (!playQueueNext()) {
+      filePlayer.stop();
+      stopLibraryProgress();
+      resumeAt = 0;
+      saveQueue();
+      libraryComplete('QUEUE COMPLETE');
+    }
   } else if (state === 'fault') {
     onAllFailed(currentStation);
   }
   updateTransportBtn();
+  refreshLibraryPlaying();
 });
+
+// ── views ──
+const cover = (id, size = 300) => id
+  ? `<img src="${esc(music.coverUrl(id, size))}" alt="" loading="lazy">`
+  : '<span class="lib2-noart">♪</span>';
+// A missing cover becomes the placeholder note.
+libBody.addEventListener('error', e => {
+  if (e.target.tagName !== 'IMG') return;
+  const ph = document.createElement('span');
+  ph.className = 'lib2-noart';
+  ph.textContent = '♪';
+  e.target.replaceWith(ph);
+}, true);
+
+const albumTile = a => `
+  <a class="lib2-tile" href="#library/album/${enc(a.id)}">
+    <div class="lib2-cover">${cover(a.coverArt)}</div>
+    <div class="lib2-tile-title">${esc(a.name)}</div>
+    <div class="lib2-tile-sub">${esc(a.artist)}${a.year ? ' · ' + a.year : ''}</div>
+  </a>`;
+
+const totalTime = songs => {
+  const s = songs.reduce((n, x) => n + (x.duration || 0), 0);
+  return s >= 3600 ? `${Math.floor(s / 3600)} HR ${Math.round(s % 3600 / 60)} MIN` : `${Math.max(1, Math.round(s / 60))} MIN`;
+};
+
+// listKey names a song list registered in libLists; showAlbum/showArtist add links.
+function trackRows(songs, listKey, { showArtist = false, showAlbum = false, numbers = 'track' } = {}) {
+  return songs.map((t, i) => {
+    const sub = [
+      showArtist || showAlbum ? (t.artistId ? `<a href="#library/artist/${enc(t.artistId)}">${esc(t.artist)}</a>` : esc(t.artist)) : '',
+      showAlbum && t.album ? (t.albumId ? `<a href="#library/album/${enc(t.albumId)}">${esc(t.album)}</a>` : esc(t.album)) : '',
+    ].filter(Boolean).join(' · ');
+    const num = numbers === 'track' ? (t.track || i + 1) : i + 1;
+    return `
+    <div class="lib2-track" data-song="${esc(t.id)}" data-act="play" data-list="${listKey}" data-i="${i}">
+      <span class="lib2-track-num">${num}</span>
+      <span class="lib2-track-main"><div class="lib2-track-title">${esc(t.title)}</div>${sub ? `<div class="lib2-track-sub">${sub}</div>` : ''}</span>
+      <span class="lib2-track-dur">${fmtTime(t.duration)}</span>
+      <button class="lib2-icon" data-act="add-one" data-list="${listKey}" data-i="${i}" title="Add to queue">＋</button>
+    </div>`;
+  }).join('');
+}
+
+const listButtons = key => `
+  <div class="lib2-actions">
+    <button class="lib2-btn primary" data-act="play" data-list="${key}" data-i="0">▶ PLAY</button>
+    <button class="lib2-btn" data-act="shuffle" data-list="${key}">⤮ SHUFFLE</button>
+    <button class="lib2-btn" data-act="next" data-list="${key}">↳ PLAY NEXT</button>
+    <button class="lib2-btn" data-act="add" data-list="${key}">＋ QUEUE</button>
+  </div>`;
+
+const ALBUM_PAGE = 60;
+async function viewAlbums(type, title) {
+  const albums = await music.albums({ type, size: ALBUM_PAGE });
+  if (!albums.length) return `<div class="lib2-msg">THE ARCHIVE IS EMPTY</div>`;
+  return `
+    <div class="lib2-h"><span class="lib2-h-title">${title}</span></div>
+    <div class="lib2-grid" id="libGrid">${albums.map(albumTile).join('')}</div>
+    ${albums.length === ALBUM_PAGE ? `<button class="lib2-btn lib2-more" data-act="more" data-type="${type}" data-offset="${ALBUM_PAGE}">LOAD MORE</button>` : ''}`;
+}
+
+async function viewArtists() {
+  const artists = await music.artists();
+  const groups = new Map();
+  for (const a of artists) {
+    const ch = (a.name || '#').replace(/^the\s+/i, '')[0]?.toUpperCase() || '#';
+    const letter = /[A-Z]/.test(ch) ? ch : '#';
+    if (!groups.has(letter)) groups.set(letter, []);
+    groups.get(letter).push(a);
+  }
+  const letters = [...groups.keys()].sort();
+  return `
+    <div class="lib2-h"><span class="lib2-h-title">Artists</span><span class="lib2-h-meta">${artists.length}</span></div>
+    <div class="lib2-letters">${letters.map(l => `<a href="#" data-act="letter" data-letter="${l}">${l}</a>`).join('')}</div>
+    ${letters.map(l => `
+      <div class="lib2-letter" id="libLetter-${l === '#' ? 'num' : l}">${l}</div>
+      <div class="lib2-artists">${groups.get(l).map(a => `
+        <a class="lib2-artist" href="#library/artist/${enc(a.id)}"><span>${esc(a.name)}</span><span>${a.albumCount ?? ''}</span></a>`).join('')}
+      </div>`).join('')}`;
+}
+
+async function viewArtist(id) {
+  const artist = await music.artist(id);
+  const albums = (artist.album || []).slice().sort((a, b) => (a.year || 9999) - (b.year || 9999) || a.name.localeCompare(b.name));
+  return `
+    <div class="lib2-h"><span class="lib2-h-title">${esc(artist.name)}</span><span class="lib2-h-meta">${albums.length} ALBUM${albums.length === 1 ? '' : 'S'}</span></div>
+    <div class="lib2-grid">${albums.map(albumTile).join('')}</div>`;
+}
+
+async function viewAlbum(id) {
+  const album = await music.album(id);
+  const songs = album.song || [];
+  libLists.set('album', songs);
+  const discs = new Set(songs.map(s => s.discNumber || 1));
+  let rows;
+  if (discs.size > 1) {
+    rows = [...discs].sort((a, b) => a - b).map(d => {
+      const idx = songs.map((s, i) => [s, i]).filter(([s]) => (s.discNumber || 1) === d);
+      return `<div class="lib2-disc">DISC ${d}</div><div class="lib2-tracks">${idx.map(([s, i]) =>
+        trackRows([s], 'album', { showArtist: s.artist !== album.artist }).replace(/data-i="0"/g, `data-i="${i}"`)).join('')}</div>`;
+    }).join('');
+  } else {
+    rows = `<div class="lib2-tracks">${songs.map((s, i) =>
+      trackRows([s], 'album', { showArtist: s.artist !== album.artist }).replace(/data-i="0"/g, `data-i="${i}"`)).join('')}</div>`;
+  }
+  const meta = [album.year, album.genre, `${songs.length} TRACK${songs.length === 1 ? '' : 'S'}`, totalTime(songs)].filter(Boolean).join(' · ');
+  return `
+    <div class="lib2-album-head">
+      <div class="lib2-cover">${cover(album.coverArt, 600)}</div>
+      <div class="lib2-album-info">
+        <div class="lib2-kicker">ALBUM</div>
+        <div class="lib2-album-title">${esc(album.name)}</div>
+        ${album.artistId ? `<a class="lib2-album-artist" href="#library/artist/${enc(album.artistId)}">${esc(album.artist)}</a>` : `<div class="lib2-album-artist">${esc(album.artist)}</div>`}
+        <div class="lib2-album-meta">${esc(meta)}</div>
+        ${listButtons('album')}
+      </div>
+    </div>
+    ${rows}`;
+}
+
+async function viewSearch(q) {
+  if (q.trim().length < 2) return `<div class="lib2-msg">TYPE AT LEAST TWO LETTERS</div>`;
+  const r = await music.search(q);
+  libLists.set('search', r.songs);
+  if (!r.artists.length && !r.albums.length && !r.songs.length) return `<div class="lib2-msg">NO MATCHES FOR “${esc(q)}”</div>`;
+  return `
+    ${r.artists.length ? `<div class="lib2-h"><span class="lib2-h-title">Artists</span></div>
+      <div class="lib2-artists">${r.artists.map(a => `<a class="lib2-artist" href="#library/artist/${enc(a.id)}"><span>${esc(a.name)}</span><span>${a.albumCount ?? ''}</span></a>`).join('')}</div>` : ''}
+    ${r.albums.length ? `<div class="lib2-section"><div class="lib2-h"><span class="lib2-h-title">Albums</span></div>
+      <div class="lib2-grid">${r.albums.map(albumTile).join('')}</div></div>` : ''}
+    ${r.songs.length ? `<div class="lib2-section"><div class="lib2-h"><span class="lib2-h-title">Tracks</span><span class="lib2-h-meta">${r.songs.length}</span></div>
+      <div class="lib2-tracks">${trackRows(r.songs, 'search', { showAlbum: true, numbers: 'index' })}</div></div>` : ''}`;
+}
+
+function viewQueue() {
+  if (!queue.length) return `<div class="lib2-msg">THE QUEUE IS EMPTY — PLAY OR ＋ AN ALBUM OR TRACK</div>`;
+  const rows = queue.songs.map((t, i) => `
+    <div class="lib2-track${i === queue.index ? ' current' : ''}" data-qi="${i}" data-song="${esc(t.id)}" data-act="jump" data-i="${i}">
+      <span class="lib2-track-num">${i + 1}</span>
+      <span class="lib2-track-main"><div class="lib2-track-title">${esc(t.title)}</div><div class="lib2-track-sub">${esc(t.artist)}${t.album ? ' · ' + esc(t.album) : ''}</div></span>
+      <span class="lib2-track-dur">${fmtTime(t.duration)}</span>
+      <button class="lib2-icon" data-act="remove" data-i="${i}" title="Remove">✕</button>
+    </div>`).join('');
+  return `
+    <div class="lib2-h"><span class="lib2-h-title">Queue</span><span class="lib2-h-meta">${queue.length} TRACKS · ${totalTime(queue.songs)}</span></div>
+    <div class="lib2-actions" style="margin:0 0 1rem"><button class="lib2-btn" data-act="clear">CLEAR QUEUE</button></div>
+    <div class="lib2-tracks">${rows}</div>`;
+}
+
+function loginView() {
+  return `
+    <div class="lib2-login">
+      <div class="lib2-login-title">THE ARCHIVE NEEDS A LOGIN</div>
+      <form data-form="login">
+        <input type="password" autocomplete="current-password" placeholder="PASSWORD" aria-label="Password">
+        <button class="lib2-btn primary">UNLOCK</button>
+      </form>
+      <div class="lib2-login-msg"></div>
+    </div>`;
+}
+
+// sub: what follows '#library/' in the address ('' for the album grid).
+async function libRoute(sub = libSub ?? '') {
+  libSub = sub;
+  const [view, ...rest] = sub.split('/');
+  const arg = (() => { try { return decodeURIComponent(rest.join('/')); } catch { return rest.join('/'); } })();
+  const tab = { '': 'albums', recent: 'recent', artists: 'artists', artist: 'artists', queue: 'queue' }[view] || '';
+  document.querySelectorAll('[data-lib-tab]').forEach(a => a.classList.toggle('active', a.dataset.libTab === tab));
+  if (view !== 'search' && document.activeElement !== libSearch) libSearch.value = '';
+  const builders = {
+    '': () => viewAlbums('alphabeticalByArtist', 'Albums'),
+    recent: () => viewAlbums('newest', 'Recently added'),
+    artists: viewArtists,
+    artist: () => viewArtist(arg),
+    album: () => viewAlbum(arg),
+    search: () => viewSearch(arg),
+    queue: viewQueue,
+  };
+  const build = builders[view] || builders[''];
+  const id = ++libRenderId;
+  if (view !== 'queue') libBody.innerHTML = '<div class="lib2-msg">ACCESSING ARCHIVE…</div>';
+  try {
+    const html = await build();
+    if (id !== libRenderId) return;
+    libBody.innerHTML = html;
+    if (view !== 'search') libBody.parentElement.scrollTop = 0;
+  } catch (e) {
+    if (id !== libRenderId) return;
+    if (e.needsLogin) { libBody.innerHTML = loginView(); libBody.querySelector('input')?.focus(); return; }
+    const msg = e.status === 503 ? 'LIBRARY NOT CONNECTED ON THE SERVER' : e.status === 404 ? 'NOT FOUND' : 'ARCHIVE UNAVAILABLE';
+    libBody.innerHTML = `<div class="lib2-msg err">${msg}<br><button class="lib2-btn" data-act="retry">RETRY</button></div>`;
+    addLog('LIBRARY: ' + (e.message || e).toString().substring(0, 40).toUpperCase(), 'err');
+  }
+  refreshLibraryPlaying();
+}
+
+// ── actions (one listener for every button and row in the library) ──
+libBody.addEventListener('click', async e => {
+  const el = e.target.closest('[data-act]');
+  if (!el || e.target.closest('a[href^="#library/"]')) return;
+  const { act, list, i } = el.dataset;
+  const songs = libLists.get(list) || [];
+  const n = +i || 0;
+  switch (act) {
+    case 'play':
+      if (isLibrary() && filePlayer.active && queue.current?.id === songs[n]?.id && el.classList.contains('lib2-track')) { filePlayer.toggle(); return; }
+      scrobbleIfHeard();
+      queue.set(songs, n); playQueue(); break;
+    case 'shuffle': scrobbleIfHeard(); queue.set(shuffled(songs), 0); playQueue(); break;
+    case 'add': queue.add(songs); saveQueue(); addLog(`QUEUED ${songs.length} TRACKS`, 'ok'); break;
+    case 'next': queue.playNext(songs); saveQueue(); addLog(`${songs.length} TRACKS UP NEXT`, 'ok'); break;
+    case 'add-one': e.stopPropagation(); queue.add([songs[n]]); saveQueue(); addLog('QUEUED: ' + (songs[n]?.title || '').substring(0, 28).toUpperCase(), 'ok'); break;
+    case 'jump':
+      if (n === queue.index && isLibrary() && filePlayer.active) { filePlayer.toggle(); return; }
+      scrobbleIfHeard(); queue.jump(n); playQueue(); libRoute(); break;
+    case 'remove': {
+      e.stopPropagation();
+      const wasCurrent = n === queue.index && isLibrary() && filePlayer.active;
+      queue.remove(n);
+      if (wasCurrent) { if (queue.current) playQueue(); else stopAll(true); }
+      saveQueue(); libRoute(); break;
+    }
+    case 'clear':
+      if (isLibrary() && filePlayer.active) stopAll(true);
+      queue.clear(); resumeAt = 0; saveQueue(); libRoute(); break;
+    case 'more': {
+      el.disabled = true;
+      const offset = +el.dataset.offset;
+      try {
+        const more = await music.albums({ type: el.dataset.type, size: ALBUM_PAGE, offset });
+        $('libGrid')?.insertAdjacentHTML('beforeend', more.map(albumTile).join(''));
+        if (more.length < ALBUM_PAGE) el.remove(); else { el.dataset.offset = offset + ALBUM_PAGE; el.disabled = false; }
+      } catch { el.disabled = false; }
+      break;
+    }
+    case 'letter':
+      e.preventDefault();
+      $(`libLetter-${el.dataset.letter === '#' ? 'num' : el.dataset.letter}`)?.scrollIntoView({ behavior: 'smooth' });
+      break;
+    case 'retry': libRoute(); break;
+  }
+});
+
+$('libResume').addEventListener('click', e => {
+  if (e.target.closest('[data-act="resume"]') && queue.current) playQueue({ startAt: resumeAt });
+});
+
+libBody.addEventListener('submit', async e => {
+  const form = e.target.closest('[data-form="login"]');
+  if (!form) return;
+  e.preventDefault();
+  const input = form.querySelector('input'), msg = libBody.querySelector('.lib2-login-msg');
+  msg.textContent = 'VERIFYING…';
+  const { ok, status } = await api.login(input.value).catch(() => ({ ok: false, status: 0 }));
+  if (!ok) { msg.textContent = status === 429 ? 'TOO MANY ATTEMPTS — TRY LATER' : 'ACCESS DENIED'; input.select(); return; }
+  addLog('OPERATOR AUTHENTICATED', 'ok');
+  libRoute();
+});
+
+// Search as you type; the address follows (#library/search/<words>) without
+// piling up history entries.
+let searchTimer = null;
+libSearch.addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    const q = libSearch.value.trim();
+    const target = q ? '#library/search/' + enc(q) : '#library';
+    if (location.hash.startsWith('#library/search/')) { history.replaceState(null, '', target); libRoute(target.replace(/^#library\/?/, '')); }
+    else location.hash = target;
+  }, 300);
+});
+
+$('libQueueCount').textContent = queue.length || '';
+updateResume();
 
 // ── LIBRARY PROGRESS BAR ──────────────────────
 const libProgressRow   = $('libProgressRow');
@@ -1051,7 +1195,7 @@ const libElapsed       = $('libElapsed');
 const libDuration      = $('libDuration');
 
 function fmtTime(s) {
-  if (!isFinite(s) || s < 0) return '—';
+  if (s == null || !isFinite(s) || s < 0) return '—';
   const m = Math.floor(s / 60), sec = Math.floor(s % 60);
   return m + ':' + String(sec).padStart(2, '0');
 }
@@ -1070,12 +1214,16 @@ function stopLibraryProgress() {
   libDuration.textContent      = '—';
 }
 
+let lastQueueSave = 0;
 setInterval(() => {
   if (!isLibrary() || !filePlayer.active) return;
   const cur = filePlayer.currentTime, dur = filePlayer.duration;
   libElapsed.textContent = fmtTime(cur);
   libDuration.textContent = fmtTime(dur);
   libProgressFill.style.width = (isFinite(dur) && dur > 0) ? (cur / dur * 100) + '%' : '0%';
+  // Buffer the next song near the end so it starts without a gap.
+  if (isFinite(dur) && dur - cur < 20 && queue.upNext) filePlayer.preload(music.streamUrl(queue.upNext.id));
+  if (Date.now() - lastQueueSave > 5000) { lastQueueSave = Date.now(); saveQueue(); }
 }, 500);
 
 libProgressTrack.addEventListener('click', e => {
@@ -1100,14 +1248,16 @@ libPlayPauseBtn.addEventListener('click', () => {
 });
 
 libPrevBtn.addEventListener('click', () => {
-  if (!currentLibraryContext) return;
-  if (filePlayer.currentTime > 3) { filePlayer.seek(0); return; }
-  const { artist, album, tracks, trackIdx, elements } = currentLibraryContext;
-  if (trackIdx > 0) playLibraryTrack({ artist, album, tracks, trackIdx: trackIdx - 1, elements });
+  if (!isLibrary() || !queue.current) return;
+  if (filePlayer.currentTime > 3 || !queue.hasPrev) { filePlayer.seek(0); return; }
+  queue.prev();
+  playQueue();
 });
 
 libNextBtn.addEventListener('click', () => {
-  if (currentLibraryContext) advanceLibraryTrack();
+  if (!isLibrary() || !queue.hasNext) return;
+  scrobbleIfHeard();
+  playQueueNext();
 });
 
 // ── WJC3 MODE ────────────────────────────────
@@ -1201,11 +1351,12 @@ wjc3El.skip.addEventListener('click', skip);
 // reloads and works with back/forward; playback carries on across modes.
 const MODES = ['stations', 'wjc3', 'library'];
 
-function showMode(mode) {
+function showMode(hash) {
+  let [mode, ...rest] = hash.split('/');
   if (!MODES.includes(mode)) mode = 'stations';
   document.querySelectorAll('[data-mode-panel]').forEach(p => { p.hidden = p.dataset.modePanel !== mode; });
   document.querySelectorAll('.mode-btn[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
-  if (mode === 'library' && !libraryData) loadLibrary();
+  if (mode === 'library') libRoute(rest.join('/'));
   if (mode === 'wjc3') wjc3Poller.start(); else wjc3Poller.stop();
 }
 
@@ -1213,6 +1364,3 @@ const modeFromHash = () => location.hash.replace(/^#/, '');
 window.addEventListener('hashchange', () => showMode(modeFromHash()));
 showMode(modeFromHash());
 
-document.getElementById('libSearchInput').addEventListener('input', () => {
-  if (libraryData) renderLibrary(libraryData);
-});

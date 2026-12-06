@@ -15,7 +15,8 @@
   <script type="importmap" data-stamp>{
     "imports": {
       "./shared/api.js": "./shared/api.js?v=725692eb",
-      "./shared/file-player.js": "./shared/file-player.js?v=631c45e2",
+      "./shared/file-player.js": "./shared/file-player.js?v=8668ccc3",
+      "./shared/music.js": "./shared/music.js?v=34afd7f2",
       "./shared/now-playing.js": "./shared/now-playing.js?v=48489cfc",
       "./shared/player-core.js": "./shared/player-core.js?v=a2a34657",
       "./shared/screens.js": "./shared/screens.js?v=abf63719",
@@ -24,7 +25,7 @@
       "./shared/ui/meters.js": "./shared/ui/meters.js?v=6fda1e91"
     }
   }</script>
-  <link rel="stylesheet" href="style.css?v=662ae183">
+  <link rel="stylesheet" href="style.css?v=2428f848">
 </head>
 <body>
 
@@ -155,18 +156,21 @@
 
     <!-- Library mode -->
     <div id="libraryPanel" data-mode-panel="library" hidden>
-      <div class="lib-toolbar">
-        <span class="lib-search-label">SEARCH</span>
-        <input type="text" id="libSearchInput" class="search-input" placeholder="ARTIST / ALBUM / TRACK"
-               style="border:none;border-bottom:1px solid var(--border);background:transparent;padding:0.3rem 0;flex:1;">
-        <span id="libArtistCount" class="lib-toolbar-count"></span>
+      <div class="lib2-bar">
+        <nav class="lib2-tabs">
+          <a href="#library" data-lib-tab="albums">ALBUMS</a>
+          <a href="#library/recent" data-lib-tab="recent">RECENTLY ADDED</a>
+          <a href="#library/artists" data-lib-tab="artists">ARTISTS</a>
+          <a href="#library/queue" data-lib-tab="queue">QUEUE <span id="libQueueCount"></span></a>
+        </nav>
+        <input type="search" id="libSearch" class="lib2-search" placeholder="SEARCH ARTISTS, ALBUMS, TRACKS" autocomplete="off">
       </div>
-      <div class="lib-split">
-        <div class="lib-artists-col" id="libArtistsCol"></div>
-        <div class="lib-detail-col" id="libDetailCol">
-          <div class="lib-status">SELECT AN ARTIST</div>
-        </div>
+      <div class="lib2-resume" id="libResume" hidden>
+        <span class="lib2-resume-label">RESUME</span>
+        <span class="lib2-resume-text" id="libResumeText"></span>
+        <button class="lib2-btn primary" data-act="resume">▶ RESUME</button>
       </div>
+      <div class="lib2-body" id="libBody"></div>
     </div>
 
   </div>
@@ -371,7 +375,7 @@
 </div>
 
 <script src="stations.js?v=2d31bad1"></script>
-<script type="module" src="app.js?v=0a871948"></script>
+<script type="module" src="app.js?v=a8ee35da"></script>
 <script src="shared/screens.js?v=abf63719"></script>
 <script>
   new DiscoveryScreen(document.getElementById('dScreen1')).start();

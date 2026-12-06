@@ -6,6 +6,7 @@
 // fp.addEventListener('state', e => e.detail.state);   // idle | loading | playing | paused | ended | fault
 // fp.addEventListener('log',   e => e.detail);         // { msg, cls }
 // fp.play(url, { startAt: 42 }); fp.pause(); fp.resume(); fp.toggle(); fp.seek(90); fp.stop();
+// fp.preload(nextUrl);   // start buffering the next file; play(nextUrl) then starts at once
 //
 // Same event shape as StreamPlayer, but a file has an end, can pause and seek,
 // and is never reconnected: a failure is a fault. Failures send one record to
@@ -24,6 +25,7 @@ export class FilePlayer extends EventTarget {
     this._audio = null;
     this._attemptId = 0;
     this._timer = null;
+    this._next = null;     // { url, el } buffered by preload()
   }
 
   get currentTime() { return this._audio?.currentTime ?? 0; }
@@ -36,10 +38,12 @@ export class FilePlayer extends EventTarget {
     const myAttempt = this._attemptId;
     const stale = () => myAttempt !== this._attemptId;
     this.url = url;
-    const el = this.createAudio();
+    const pre = this._next?.url === url ? this._next.el : null;
+    if (pre) this._next = null; else this._dropNext();
+    const el = pre || this.createAudio();
     el.preload = 'auto';
     el.volume = this.volume ** 2;
-    el.src = url;
+    if (!pre) el.src = url;
     this._audio = el;
     const a = { source: url, tryNo: 1, startedAt: Date.now(), lockedAt: 0, events: [], el };
     for (const type of TRACKED_EVENTS) {
@@ -59,7 +63,8 @@ export class FilePlayer extends EventTarget {
 
     this._timer = setTimeout(() => { if (!a.lockedAt) fail('timeout', 'FILE LOAD TIMEOUT'); }, this.connectTimeoutMs);
 
-    if (startAt > 0) {
+    if (startAt > 0 && el.readyState >= 1) el.currentTime = startAt;
+    else if (startAt > 0) {
       el.addEventListener('loadedmetadata', () => { if (!stale()) el.currentTime = startAt; }, { once: true });
     }
     el.addEventListener('playing', () => {
@@ -82,6 +87,16 @@ export class FilePlayer extends EventTarget {
     });
   }
 
+  /** Buffer url so a later play(url) starts without a gap. One file at a time. */
+  preload(url) {
+    if (!url || this._next?.url === url || this.url === url) return;
+    this._dropNext();
+    const el = this.createAudio();
+    el.preload = 'auto';
+    el.src = url;
+    this._next = { url, el };
+  }
+
   pause() { if (this._audio && this.state === 'playing') this._audio.pause(); }
 
   resume() {
@@ -99,6 +114,7 @@ export class FilePlayer extends EventTarget {
 
   stop() {
     this._teardown();
+    this._dropNext();
     this.url = null;
     this._setState('idle');
   }
@@ -111,6 +127,14 @@ export class FilePlayer extends EventTarget {
   _emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }
   _log(msg, cls = '') { this._emit('log', { msg, cls }); }
   _setState(state) { this.state = state; this._emit('state', { state }); }
+
+  _dropNext() {
+    if (!this._next) return;
+    const { el } = this._next;
+    this._next = null;
+    el.removeAttribute('src');
+    el.load();
+  }
 
   _teardown() {
     this._attemptId++;

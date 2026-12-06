@@ -83,3 +83,36 @@ test('stop: idle, and teardown pause events are ignored', () => {
   assert.equal(fp.state, 'idle');
   assert.deepEqual(states, ['loading', 'playing', 'idle']);
 });
+
+test('preload: play(sameUrl) reuses the buffered element; a different url drops it', () => {
+  make().play('/1.mp3');
+  latest().fire('playing');
+  fp.preload('/2.mp3');
+  const buffered = latest();
+  assert.equal(buffered.src, '/2.mp3');
+  assert.equal(buffered.preload, 'auto');
+  fp.preload('/2.mp3');                       // same url again: nothing new
+  assert.equal(FakeAudio.all.length, 2);
+  fp.play('/2.mp3');
+  assert.equal(FakeAudio.all.length, 2);      // no new element
+  buffered.fire('playing');
+  assert.equal(fp.state, 'playing');
+  fp.preload('/3.mp3');
+  const third = latest();
+  fp.play('/4.mp3');                          // not what was buffered
+  assert.equal(third.src, '');                // the buffer is released
+  assert.equal(latest().src, '/4.mp3');
+});
+
+test('preload: startAt applies at once to a buffered element; stop drops the buffer', () => {
+  make().play('/1.mp3');
+  fp.preload('/2.mp3');
+  const buffered = latest();
+  buffered.readyState = 4;
+  fp.play('/2.mp3', { startAt: 30 });
+  assert.equal(buffered.currentTime, 30);
+  fp.preload('/3.mp3');
+  const third = latest();
+  fp.stop();
+  assert.equal(third.src, '');
+});
