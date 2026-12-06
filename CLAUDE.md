@@ -10,11 +10,15 @@ A 2001: A Space Odyssey–themed internet radio player. The web app is a static 
 
 The web app is static files — deploy by pushing to the server or Pi. There is no build step for the web layer.
 
-**Raspberry Pi install / update:**
+**Update pi5 (one step):**
 ```bash
-bash install-pi.sh          # first-time install (auto-detects nginx/apache2/caddy/lighttpd)
-sudo git -C /var/www/discovery-radio pull && sudo systemctl reload nginx   # update
+./deploy.sh                 # stamp versions, run checks, push, pull on pi5, verify both sites
+./deploy.sh --dry-run       # checks only; shows what would be pushed
+node tools/test.mjs         # checks on their own
 ```
+Caddy on pi5 serves `/var/www/discovery-radio` (`discovery.home`) and its `wjc3/` folder (`wjc3.home`) as static files, so no reload is needed. `deploy.sh` refuses to run with uncommitted changes, off `main`, or behind GitHub.
+
+**First-time install elsewhere:** `bash install-pi.sh` (auto-detects nginx/apache2/caddy/lighttpd).
 
 **macOS apps** (requires macOS with Xcode command-line tools):
 ```bash
@@ -32,10 +36,11 @@ Everything runs in the browser. There is no backend.
 | `stations.js` | `STATIONS` global object — all station metadata and stream URLs |
 | `app.js` | All runtime logic: playback engine, VU/signal meters, volume knob, station editor, clocks |
 | `style.css` | Full dark-terminal visual theme |
-| `sw.js` | Service worker — caches app shell (`discovery-v4`), passes through audio streams |
+| `sw.js` | Service worker — caches app shell (cache name stamped by `tools/stamp.mjs`), passes through audio streams |
 | `manifest.json` | PWA manifest for installability |
 | `macos/DiscoveryRadio.swift` | macOS wrapper loading `https://discovery.ravijankar.com` |
 | `macos/WJC3Radio.swift` | macOS wrapper loading `https://wjc3.ravijankar.com` (700×920, narrower) |
+| `deploy.sh`, `tools/` | One-step deploy to pi5; `stamp.mjs` (cache-busting), `test.mjs` (checks) |
 | `macos/build.sh` | Compiles both Swift wrappers and generates `AppIcon.icns` from `favicon.svg` |
 
 ## Key implementation details
@@ -46,7 +51,7 @@ Everything runs in the browser. There is no backend.
 
 **Station persistence**: User edits via the station editor modal are saved to `localStorage` under the key `phil_stations` and loaded on startup before `rebuildMainList()` is called. The built-in `stations.js` data is only used as the default when no saved data exists.
 
-**Cache busting**: JS and CSS files are included with `?v=N` query strings in `index.html` (currently `?v=5`). The service worker cache name (`discovery-v4` in `sw.js`) must also be bumped when deploying breaking changes, otherwise the old shell stays cached.
+**Cache busting**: never edit `?v=` stamps or the service worker's `CACHE` name by hand. `node tools/stamp.mjs` sets every local script and stylesheet in `index.html` and `wjc3/index.html` to `?v=<content hash>`, and `sw.js`'s `CACHE` to a hash of the stamped `index.html`, so the cache-first service worker drops the old shell whenever anything changes. `deploy.sh` runs it; `tools/test.mjs` fails if the stamps are stale.
 
 **WKWebView config**: Both macOS wrappers use `WKWebsiteDataStore.nonPersistent()` (no disk cache) and `reloadIgnoringLocalAndRemoteCacheData` to ensure the app always loads fresh JS from the server.
 
