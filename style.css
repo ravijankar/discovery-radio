@@ -137,7 +137,12 @@ body::after {
 /* ── OUTER TWO-COLUMN LAYOUT ──────────────────── */
 .outer-cols {
   display: grid;
-  grid-template-columns: 2fr 3fr;
+  /* The right column (stations + control panel) never gets narrower than its
+     content; the screens column gives up the room instead. If even that is not
+     enough, justify-content: end pushes the overflow off the left edge, so the
+     control panel stays in the window. */
+  grid-template-columns: minmax(0, 2fr) minmax(min-content, 3fr);
+  justify-content: end;
   align-items: start;
   min-height: calc(100vh - 100px);
 }
@@ -147,7 +152,12 @@ body::after {
   top: 0;
   align-self: start;
   border-right: 1px solid var(--border);
+  min-width: 0;
+  overflow: hidden;
+  /* clip the screens on their left, not their right */
+  direction: rtl;
 }
+.outer-left > * { direction: ltr; }
 
 .outer-left .screen-cell {
   border-bottom: 1px solid var(--border);
@@ -157,7 +167,7 @@ body::after {
 .outer-right { min-width: 0; }
 
 @media (max-width: 900px) {
-  .outer-cols { grid-template-columns: 1fr; min-height: 0; }
+  .outer-cols { grid-template-columns: minmax(0, 1fr); min-height: 0; }
   .outer-left  { position: static; border-right: none; border-bottom: 1px solid var(--border); }
 }
 
