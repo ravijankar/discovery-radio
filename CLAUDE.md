@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this project is
 
-A 2001: A Space Odyssey–themed internet radio player. The web app is a static PWA (no build step, no framework, no dependencies) served at `https://discovery.ravijankar.com`. WJC3, the household's own station, is the player's WJC3 mode (`#wjc3`); the separate WJC3 player and its invite-link landing page were retired in v2 Phase 2 step 5, and `wjc3.home` / `wjc3.ravijankar.com` now redirect to `#wjc3` (Caddy). Two macOS native wrappers (`DiscoveryRadio.app`, `WJC3 Radio.app`) load the player in a WKWebView.
+A 2001: A Space Odyssey–themed internet radio player. The web app is a static PWA (no build step, no framework, no dependencies) served at `https://discovery.ravijankar.com`. WJC3, the household's own station, is the player's WJC3 mode (`#wjc3`); the separate WJC3 player and its invite-link landing page were retired in v2 Phase 2 step 5, and `wjc3.home` / `wjc3.ravijankar.com` now redirect to `#wjc3` (Caddy). One macOS wrapper, `Discovery Radio.app`, loads the player in a WKWebView (v2 Phase 2 step 6 retired the separate `WJC3 Radio.app`).
 
 ## Deploying
 
@@ -22,7 +22,7 @@ Caddy on pi5 serves `/var/www/discovery-radio` (`discovery.home`) as static file
 
 **macOS apps** (requires macOS with Xcode command-line tools):
 ```bash
-bash macos/build.sh         # outputs WJC3 Radio.app and Discovery Radio.app to ~/Applications
+bash macos/build.sh         # outputs Discovery Radio.app to ~/Applications (OUT_DIR=... to build elsewhere)
 ```
 First launch: right-click → Open to bypass Gatekeeper.
 
@@ -38,12 +38,11 @@ Everything runs in the browser. There is no backend.
 | `style.css` | Full dark-terminal visual theme |
 | `sw.js` | Service worker — caches app shell (cache name stamped by `tools/stamp.mjs`), passes through audio streams |
 | `manifest.json` | PWA manifest for installability |
-| `macos/DiscoveryRadio.swift` | macOS wrapper loading `https://discovery.ravijankar.com` |
-| `macos/WJC3Radio.swift` | macOS wrapper loading `https://discovery.ravijankar.com/#wjc3` (700×920, narrower); the two apps become one in v2 Phase 2 step 6 |
+| `macos/DiscoveryRadio.swift` | The macOS app: one WKWebView on `https://discovery.ravijankar.com` (`StartURL` default overrides it), View menu for the modes (Cmd-1/2/3) |
 | `shared/` | Native ES modules shared by the players (v2 Phase 1): `player-core.js` (live-stream engine), `file-player.js` (library tracks and the bulletin: pause, seek, ended), `now-playing.js` (poller), `api.js` (access server client), `music.js` (library client for `/api/music` + the play `Queue`), `ui/knob.js`, `ui/meters.js`, `ui/log.js`; plus `screens.js` (classic script; `{ compact: true }` is the large-print layout the admin page uses). The admin page (access server) imports `api.js`, `now-playing.js` and `screens.js` too, from `/shared/` on the access server, which serves this deployed folder: keep them working without the import map |
 | `tests/` | `node:test` unit tests for the shared modules (fake `<audio>`, mocked timers) |
 | `deploy.sh`, `tools/` | One-step deploy to pi5; `stamp.mjs` (cache-busting), `test.mjs` (all checks, including the unit tests) |
-| `macos/build.sh` | Compiles both Swift wrappers and generates `AppIcon.icns` from `favicon.svg` |
+| `macos/build.sh` | Compiles the Swift app and generates `AppIcon.icns` from `favicon.svg` |
 
 ## Key implementation details
 
@@ -63,7 +62,7 @@ Everything runs in the browser. There is no backend.
 
 **Cache busting**: never edit `?v=` stamps, the import map, or the service worker's `CACHE` name by hand. `node tools/stamp.mjs` sets every local script and stylesheet in `index.html` to `?v=<content hash>`, rewrites any `<script type="importmap" data-stamp>` to map each `shared/` module to its stamped URL (so modules imported by modules are versioned too), and `sw.js`'s `CACHE` to a hash of the stamped `index.html`, so the cache-first service worker drops the old shell whenever anything changes. `deploy.sh` runs it; `tools/test.mjs` fails if the stamps are stale.
 
-**WKWebView config**: Both macOS wrappers use `WKWebsiteDataStore.nonPersistent()` (no disk cache) and `reloadIgnoringLocalAndRemoteCacheData` to ensure the app always loads fresh JS from the server.
+**macOS app**: uses the persistent `WKWebsiteDataStore.default()` (`~/Library/WebKit/com.ravijankar.discoveryradio`), so the login cookie (admin 30 days, household 180), edited stations and the library queue survive a restart. Fresh code comes from the `?v=` stamps and the service worker, not from disabling the cache; the page itself loads with `reloadRevalidatingCacheData`. At quit it saves the address (`LastURL` default, same site only) and reopens that mode. View > Stations / WJC3 / Library (Cmd-1/2/3) set `location.hash`; links to other sites open in the default browser; the Edit menu makes copy and paste work in the forms. Change the start address with `defaults write com.ravijankar.discoveryradio StartURL http://discovery.home`.
 
 **Now Playing**: Stations can optionally include a `nowPlayingUrl` pointing to an AzuraCast `/api/nowplaying/` endpoint. The app polls it every 15 seconds while a station is playing and updates the description display.
 

@@ -1,21 +1,43 @@
 import Cocoa
 import WebKit
 
-class AppDelegate: NSObject, NSApplicationDelegate {
+// Discovery Radio: one window on the web player (v2 Phase 2 step 6; it replaces
+// the separate WJC3 Radio app, whose stream is now the player's WJC3 mode).
+//
+// Website data is persistent, so the household or admin login (a cookie of 30 or
+// 180 days), edited stations and the library queue survive a restart.
+// The start address can be changed with
+//   defaults write com.ravijankar.discoveryradio StartURL http://discovery.home
+// (defaults delete com.ravijankar.discoveryradio StartURL to go back).
+
+let defaultStart = "https://discovery.ravijankar.com/"
+
+class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
     var window: NSWindow!
     var webView: WKWebView!
+    var startURL: URL!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let defaults = UserDefaults.standard
+        startURL = URL(string: defaults.string(forKey: "StartURL") ?? defaultStart) ?? URL(string: defaultStart)!
+
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = WKWebsiteDataStore.nonPersistent()
+        config.websiteDataStore = WKWebsiteDataStore.default()
         config.mediaTypesRequiringUserActionForPlayback = []
         config.allowsAirPlayForMediaPlayback = true
 
         webView = WKWebView(frame: .zero, configuration: config)
         webView.allowsBackForwardNavigationGestures = false
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
 
-        let url = URL(string: "https://discovery.ravijankar.com")!
-        webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData))
+        // Reopen the mode (and library view) that was on screen at quit.
+        var url = startURL!
+        if let last = defaults.string(forKey: "LastURL"), let lastURL = URL(string: last), sameSite(lastURL) {
+            url = lastURL
+        }
+        // Revalidate the page itself; the service worker and ?v= stamps keep the rest current.
+        webView.load(URLRequest(url: url, cachePolicy: .reloadRevalidatingCacheData))
 
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1400, height: 900),
@@ -29,17 +51,105 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         window.setFrameAutosaveName("DiscoveryRadioWindow")
         window.makeKeyAndOrderFront(nil)
 
-        let menu = NSMenu()
-        let appMenu = NSMenu()
-        let appItem = NSMenuItem()
-        appItem.submenu = appMenu
-        appMenu.addItem(NSMenuItem(title: "Quit Discovery Radio", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-        menu.addItem(appItem)
-        NSApp.mainMenu = menu
+        NSApp.mainMenu = buildMenu()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let url = webView?.url, sameSite(url) {
+            UserDefaults.standard.set(url.absoluteString, forKey: "LastURL")
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         return true
+    }
+
+    func sameSite(_ url: URL) -> Bool {
+        return url.scheme == startURL.scheme && url.host == startURL.host && url.port == startURL.port
+    }
+
+    // MARK: menus
+
+    func buildMenu() -> NSMenu {
+        let menu = NSMenu()
+
+        let appMenu = NSMenu()
+        appMenu.addItem(NSMenuItem(title: "Hide Discovery Radio", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h"))
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(NSMenuItem(title: "Quit Discovery Radio", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.addItem(submenu(appMenu, "Discovery Radio"))
+
+        // Without an Edit menu, Cmd-C/V/A do nothing in the login and station editor fields.
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
+        let redo = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(redo)
+        edit.addItem(NSMenuItem.separator())
+        edit.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
+        edit.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        edit.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        edit.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        menu.addItem(submenu(edit, "Edit"))
+
+        let view = NSMenu(title: "View")
+        for (i, mode) in [("Stations", "stations"), ("WJC3", "wjc3"), ("Library", "library")].enumerated() {
+            let item = NSMenuItem(title: mode.0, action: #selector(showMode(_:)), keyEquivalent: "\(i + 1)")
+            item.representedObject = mode.1
+            item.target = self
+            view.addItem(item)
+        }
+        view.addItem(NSMenuItem.separator())
+        let reload = NSMenuItem(title: "Reload", action: #selector(reloadPage(_:)), keyEquivalent: "r")
+        reload.target = self
+        view.addItem(reload)
+        let fullScreen = NSMenuItem(title: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        fullScreen.keyEquivalentModifierMask = [.command, .control]
+        view.addItem(fullScreen)
+        menu.addItem(submenu(view, "View"))
+
+        let win = NSMenu(title: "Window")
+        win.addItem(NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"))
+        win.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        menu.addItem(submenu(win, "Window"))
+        NSApp.windowsMenu = win
+
+        return menu
+    }
+
+    func submenu(_ m: NSMenu, _ title: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        m.title = title
+        item.submenu = m
+        return item
+    }
+
+    // The player keeps its mode in the address (#stations, #wjc3, #library); playback carries on.
+    @objc func showMode(_ sender: NSMenuItem) {
+        guard let mode = sender.representedObject as? String else { return }
+        webView.evaluateJavaScript("location.hash = '#\(mode)'", completionHandler: nil)
+    }
+
+    @objc func reloadPage(_ sender: Any?) {
+        webView.reload()
+    }
+
+    // MARK: links to other sites open in the default browser
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if action.navigationType == .linkActivated, let url = action.request.url, !sameSite(url) {
+            NSWorkspace.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = action.request.url { NSWorkspace.shared.open(url) }
+        return nil
     }
 }
 

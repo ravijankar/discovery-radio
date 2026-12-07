@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Builds WJC3 Radio.app and Discovery Radio.app
+# Builds Discovery Radio.app (WJC3 is the player's WJC3 mode: View > WJC3, Cmd-2)
 # Run from anywhere: bash macos/build.sh
-# Output: two .app bundles in ~/Applications
+# Output: ~/Applications/Discovery Radio.app (OUT_DIR=... to build elsewhere)
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
-OUT_DIR="$HOME/Applications"
+OUT_DIR="${OUT_DIR:-$HOME/Applications}"
 mkdir -p "$OUT_DIR"
 
 # ── Build .icns from favicon.svg ─────────────────────
@@ -76,9 +76,9 @@ build_app() {
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleVersion</key>
-    <string>1.0</string>
+    <string>2.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0</string>
+    <string>2.0</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>LSMinimumSystemVersion</key>
@@ -98,9 +98,11 @@ PLIST
 }
 
 make_icns
-build_app "WJC3 Radio"      "WJC3Radio.swift"      "com.ravijankar.wjc3radio"
 build_app "Discovery Radio" "DiscoveryRadio.swift" "com.ravijankar.discoveryradio"
 
 echo ""
-echo "Done. Apps are in $OUT_DIR"
+echo "Done. The app is in $OUT_DIR"
+if [ -d "$OUT_DIR/WJC3 Radio.app" ]; then
+    echo "WJC3 Radio.app is retired (WJC3 is View > WJC3 in Discovery Radio): delete it when you're ready"
+fi
 echo "First launch: right-click → Open (to bypass Gatekeeper)"
