@@ -4,6 +4,7 @@
 //
 // const player = new StreamPlayer({ streams: [url1, url2], player: 'wjc3' });
 // player.addEventListener('state', e => e.detail.state);   // idle | connecting | playing | reconnecting | fault
+//                                                          // (fault: detail.reason 'output' = audio output stuck)
 // player.addEventListener('log',   e => e.detail);         // { msg, cls } for the on-screen log
 // player.start(); player.stop(); player.setVolume(0.5);
 //
@@ -11,7 +12,10 @@
 // same source after each of `retryDelays`, then moves to the next source; when
 // every source has failed, the state becomes 'fault'.
 // Playing: a watchdog reconnects when playback stops advancing for
-// `stallTimeoutMs`; error and ended events reconnect too. At most `maxReconnects`
+// `stallTimeoutMs`; error and ended events reconnect too. If audio kept
+// arriving while playback stood still, the network is fine and the computer's
+// audio output is stuck (e.g. a wedged USB interface): reconnecting can't help,
+// so the state becomes 'fault' with { reason: 'output' } instead. At most `maxReconnects`
 // in a row, and the budget refills after `stablePlayMs` of steady play.
 // Every attempt that ends sends one record to `report` (see attemptRecord).
 //
@@ -184,18 +188,31 @@ export class StreamPlayer extends EventTarget {
 
   // A live stream's currentTime keeps advancing; if it stops for stallTimeoutMs
   // while not paused (network drop, server restart, silent stall), reconnect.
+  // But if at least half that span of new audio was buffered meanwhile, the
+  // stream is arriving and the output is what's stuck: stop and say so.
   _startWatchdog(el, myAttempt) {
     let lastTime = el.currentTime;
     let lastProgressAt = Date.now();
+    let bufferedAtProgress = bufferedEnd(el);
     this._after(this.watchdogEveryMs, () => {
       if (myAttempt !== this._attemptId) return;
       if (el.currentTime !== lastTime) {
         lastTime = el.currentTime;
         lastProgressAt = Date.now();
+        bufferedAtProgress = bufferedEnd(el);
       } else if (!el.paused && Date.now() - lastProgressAt > this.stallTimeoutMs) {
-        this._lost('stall', 'SIGNAL STALLED');
+        if (bufferedEnd(el) - bufferedAtProgress >= this.stallTimeoutMs / 2000) this._outputStuck();
+        else this._lost('stall', 'SIGNAL STALLED');
       }
     }, true);
+  }
+
+  _outputStuck() {
+    const reason = 'AUDIO OUTPUT NOT RESPONDING';
+    this._finishAttempt('output', reason);
+    this._teardown();
+    this._log(`${reason} — STREAM IS ARRIVING, CHECK SPEAKERS / AUDIO INTERFACE`, 'err');
+    this._setState('fault', { reason: 'output' });
   }
 
   _lost(outcome, reason) {
@@ -228,6 +245,11 @@ export class StreamPlayer extends EventTarget {
   }
 }
 
+/** End of the last buffered range in seconds (0 when nothing is buffered). */
+function bufferedEnd(el) {
+  try { const b = el.buffered; return b?.length ? b.end(b.length - 1) : 0; } catch { return 0; }
+}
+
 /** The diagnostics record for one attempt: no query strings, so no tokens. */
 export function attemptRecord(player, a, outcome, reason) {
   const now = Date.now();
@@ -242,6 +264,7 @@ export function attemptRecord(player, a, outcome, reason) {
     reason,
     connectMs: (a.lockedAt || now) - a.startedAt,
     playedMs: a.lockedAt ? now - a.lockedAt : null,
+    bufferedS: Math.round(bufferedEnd(a.el)),
     readyState: a.el.readyState,
     networkState: a.el.networkState,
     errorCode: a.el.error?.code ?? null,

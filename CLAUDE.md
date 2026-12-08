@@ -46,7 +46,7 @@ Everything runs in the browser. There is no backend.
 
 ## Key implementation details
 
-**Stream engine**: `StreamPlayer` from `player-core.js` does connecting, retries (each source retried after 2 s and 5 s before the next), the stall watchdog and reconnects (3 in a row, refilled after 60 s of steady play), and posts one diagnostics record per attempt to `/api/diagnostics` (no query strings, so no tokens). WJC3's SKIP needs a household or admin login: a 401 opens the inline login strip, and logging in retries the skip.
+**Stream engine**: `StreamPlayer` from `player-core.js` does connecting, retries (each source retried after 2 s and 5 s before the next), the stall watchdog and reconnects (3 in a row, refilled after 60 s of steady play; a stall while new audio keeps buffering means the computer's audio output is stuck, so it stops with `fault` / `reason: 'output'`, diagnostics outcome `output`, and the UI says to check the speakers or interface instead of reconnecting), and posts one diagnostics record per attempt to `/api/diagnostics` (no query strings, so no tokens). WJC3's SKIP needs a household or admin login: a 401 opens the inline login strip, and logging in retries the skip.
 
 **Modes** (v2 Phase 2): the main player has three modes, each a panel in the left column: `#stations` (default), `#wjc3`, `#library`. The address keeps the mode across reloads and back/forward; playback carries on when you switch. WJC3 mode polls AzuraCast's now-playing every 10 s while on screen (status, listeners, art, progress, recently played) and its TUNE IN plays the station list's WJC3 entry (or a built-in default if it was removed).
 

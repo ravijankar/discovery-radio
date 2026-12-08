@@ -162,3 +162,32 @@ test('only unplayable sources: straight to fault', () => {
   assert.equal(player.state, 'fault');
   assert.equal(FakeAudio.all.length, 0);
 });
+
+// Audio keeps arriving but the clock stands still: the output is stuck (e.g. a
+// wedged USB interface), so reconnecting is pointless.
+test('stall with the buffer still growing is an output fault, not a reconnect', () => {
+  const details = [];
+  make({ stallTimeoutMs: 15000, watchdogEveryMs: 5000 }).start();
+  player.addEventListener('state', e => details.push(e.detail));
+  const el = latest();
+  let end = 2;
+  el.buffered = { get length() { return 1; }, end: () => end };
+  el.fire('playing');
+  for (let i = 0; i < 5; i++) { end += 5; mock.timers.tick(5000); }   // 25 s of audio in, currentTime stuck
+  assert.equal(player.state, 'fault');
+  assert.equal(details.at(-1).reason, 'output');
+  assert.equal(FakeAudio.all.length, 1, 'no reconnect');
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].outcome, 'output');
+  assert.equal(reports[0].reason, 'AUDIO OUTPUT NOT RESPONDING');
+});
+
+test('stall with the buffer standing still still reconnects', () => {
+  make({ stallTimeoutMs: 15000, watchdogEveryMs: 5000 }).start();
+  latest().buffered = { length: 1, end: () => 3 };
+  latest().fire('playing');
+  mock.timers.tick(25000);
+  assert.equal(player.state, 'reconnecting');
+  assert.equal(reports[0].outcome, 'stall');
+  assert.equal(reports[0].bufferedS, 3);
+});

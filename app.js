@@ -34,6 +34,7 @@ const freqOut    = $('freqReadout');
 const sigOut     = $('sigReadout');
 const modeOut    = $('modeReadout');
 const errorStrip = $('errorStrip');
+const ERROR_STRIP_TEXT = errorStrip.textContent;
 const consoleOut = $('consoleOut');
 const npwArtist  = $('npwArtist');
 const npwTitle   = $('npwTitle');
@@ -211,11 +212,11 @@ function newStreamPlayer(st) {
   const p = new StreamPlayer({ streams: st.streams, player: 'discovery', report: api.postDiagnostic });
   p.setVolume(currentVolume);
   p.addEventListener('log', e => { if (p === streamPlayer) addLog(e.detail.msg, e.detail.cls); });
-  p.addEventListener('state', e => { if (p === streamPlayer) onStationState(st, e.detail.state); });
+  p.addEventListener('state', e => { if (p === streamPlayer) onStationState(st, e.detail.state, e.detail.reason); });
   return p;
 }
 
-function onStationState(st, state) {
+function onStationState(st, state, reason) {
   if (state === 'playing') {
     philWrap.classList.add('playing');
     sigOut.textContent  = 'LOCKED';
@@ -230,17 +231,18 @@ function onStationState(st, state) {
     animateVU(false);
     animateMeters(false);
   } else if (state === 'fault') {
-    onAllFailed(st);
+    onAllFailed(st, reason);
   }
   updateSkipBtn();
 }
 
-function onAllFailed(st) {
+function onAllFailed(st, reason) {
   stopSources();
   philWrap.classList.remove('playing');
   sigOut.textContent  = 'NONE';
   modeOut.textContent = 'FAULT';
   freqOut.textContent = '-- -- -- --';
+  errorStrip.textContent = reason === 'output' ? '⚠ AUDIO OUTPUT FAULT — CHECK SPEAKERS / INTERFACE' : ERROR_STRIP_TEXT;
   errorStrip.classList.add('show');
   allOff(); animateVU(false); animateMeters(false);
   clearNpw();
@@ -250,6 +252,9 @@ function onAllFailed(st) {
     recvStat.innerHTML   = 'LOAD ERROR<span class="recv-cursor"></span>';
     recvDesc.textContent = 'Track unavailable — check server';
     addLog('LIBRARY TRACK FAILED TO LOAD', 'err');
+  } else if (reason === 'output') {
+    recvStat.innerHTML   = 'NO AUDIO OUT<span class="recv-cursor"></span>';
+    recvDesc.textContent = 'Station is fine — check speakers / audio interface, then play again';
   } else {
     recvStat.innerHTML   = 'SIGNAL LOST<span class="recv-cursor"></span>';
     recvDesc.textContent = 'All sources exhausted — station unavailable';
