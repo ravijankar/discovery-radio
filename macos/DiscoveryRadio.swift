@@ -12,10 +12,34 @@ import WebKit
 
 let defaultStart = "https://discovery.ravijankar.com/"
 
+// Mute (Dock menu): WKWebView has no public mute switch, so the page's audio
+// elements are muted directly. This script, in every page load, remembers each
+// element that plays (new Audio() ones are not in the DOM) and gives it the
+// current setting, so a reconnect, the next track or the bulletin stay muted.
+let muteScript = """
+(() => {
+  const els = new Set();
+  window.__appMuted = window.__appMuted || false;
+  const play = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = function () {
+    els.add(this);
+    this.muted = window.__appMuted;
+    return play.apply(this, arguments);
+  };
+  window.__appSetMuted = (m) => {
+    window.__appMuted = m;
+    document.querySelectorAll('audio, video').forEach(e => els.add(e));
+    els.forEach(e => { e.muted = m; });
+  };
+})();
+"""
+
 class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
     var window: NSWindow!
     var webView: WKWebView!
     var startURL: URL!
+    var muted = false
+    var muteMenuItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let defaults = UserDefaults.standard
@@ -25,6 +49,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         config.websiteDataStore = WKWebsiteDataStore.default()
         config.mediaTypesRequiringUserActionForPlayback = []
         config.allowsAirPlayForMediaPlayback = true
+        config.userContentController.addUserScript(
+            WKUserScript(source: muteScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
 
         webView = WKWebView(frame: .zero, configuration: config)
         webView.allowsBackForwardNavigationGestures = false
@@ -64,6 +90,32 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         return true
     }
 
+    // MARK: Mute / Unmute (Dock menu, View menu, Cmd-Shift-M)
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        let item = NSMenuItem(title: muted ? "Unmute" : "Mute", action: #selector(toggleMute(_:)), keyEquivalent: "")
+        item.target = self
+        menu.addItem(item)
+        return menu
+    }
+
+    @objc func toggleMute(_ sender: Any?) {
+        setMuted(!muted)
+    }
+
+    func setMuted(_ m: Bool) {
+        muted = m
+        webView.evaluateJavaScript("window.__appSetMuted && window.__appSetMuted(\(m))", completionHandler: nil)
+        NSApp.dockTile.badgeLabel = m ? "MUTE" : nil
+        muteMenuItem?.title = m ? "Unmute" : "Mute"
+    }
+
+    // A reload starts the page unmuted: carry the setting over.
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if muted { setMuted(true) }
+    }
+
     func sameSite(_ url: URL) -> Bool {
         return url.scheme == startURL.scheme && url.host == startURL.host && url.port == startURL.port
     }
@@ -100,6 +152,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
             view.addItem(item)
         }
         view.addItem(NSMenuItem.separator())
+        muteMenuItem = NSMenuItem(title: "Mute", action: #selector(toggleMute(_:)), keyEquivalent: "m")
+        muteMenuItem.keyEquivalentModifierMask = [.command, .shift]
+        muteMenuItem.target = self
+        view.addItem(muteMenuItem)
         let reload = NSMenuItem(title: "Reload", action: #selector(reloadPage(_:)), keyEquivalent: "r")
         reload.target = self
         view.addItem(reload)
