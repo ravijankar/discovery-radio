@@ -8,6 +8,7 @@ import { FilePlayer } from './shared/file-player.js';
 import { music, Queue, shuffled } from './shared/music.js';
 import { createPoller } from './shared/now-playing.js';
 import { api } from './shared/api.js';
+import { homeUrl } from './shared/home-url.js';
 import { createLog } from './shared/ui/log.js';
 import { createKnob } from './shared/ui/knob.js';
 import { createVU, createBarMeters } from './shared/ui/meters.js';
@@ -130,7 +131,7 @@ const nowPlaying = createPoller({
   everyMs: 5000,
   fetchNow: async () => {
     const st = npStation;
-    const r = await fetch(st.nowPlayingUrl, { cache: 'no-store' });
+    const r = await fetch(homeUrl(st.nowPlayingUrl), { cache: 'no-store' });
     if (!r.ok) throw new Error('now playing ' + r.status);
     const data = await r.json();
     let song = null;
@@ -209,7 +210,7 @@ function stopSources() {
 }
 
 function newStreamPlayer(st) {
-  const p = new StreamPlayer({ streams: st.streams, player: 'discovery', report: api.postDiagnostic });
+  const p = new StreamPlayer({ streams: st.streams.map(u => homeUrl(u)), player: 'discovery', report: api.postDiagnostic });
   p.setVolume(currentVolume);
   p.addEventListener('log', e => { if (p === streamPlayer) addLog(e.detail.msg, e.detail.cls); });
   p.addEventListener('state', e => { if (p === streamPlayer) onStationState(st, e.detail.state, e.detail.reason); });
@@ -1289,7 +1290,7 @@ const escHtml = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<
 const wjc3Poller = createPoller({
   everyMs: 10000,
   fetchNow: async () => {
-    const r = await fetch(wjc3Station().nowPlayingUrl || WJC3_DEFAULT.nowPlayingUrl, { cache: 'no-store' });
+    const r = await fetch(homeUrl(wjc3Station().nowPlayingUrl || WJC3_DEFAULT.nowPlayingUrl), { cache: 'no-store' });
     if (!r.ok) throw new Error('now playing ' + r.status);
     return r.json();
   },

@@ -56,6 +56,8 @@ Everything runs in the browser. There is no backend.
 
 **Audio elements**: never set `crossOrigin` — it triggers a CORS preflight and breaks streams that don't send `Access-Control-Allow-Origin: *`.
 
+**WJC3 at home**: on a `.home` page, `homeUrl()` (`shared/home-url.js`) swaps `https://radio.ravijankar.com/` for `http://azuracast.home/` when playing or polling, so the audio stays on the LAN instead of going through Cloudflare. Saved and edited stations keep the public address. The public (https) page can't use it: browsers block plain http audio there.
+
 **HLS handling**: `StreamPlayer` skips `.m3u8` sources on browsers without native HLS (Chrome, Firefox) and moves to the next source without retrying.
 
 **Station persistence**: User edits via the station editor modal are saved to `localStorage` under the key `phil_stations` and loaded on startup before `rebuildMainList()` is called. The built-in `stations.js` data is only used as the default when no saved data exists.
