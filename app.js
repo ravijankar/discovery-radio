@@ -90,6 +90,7 @@ function flashSkip(text, color = 'var(--green)') {
   setTimeout(() => { skipFlash.textContent = ''; }, 2000);
 }
 
+// Returns 'ok', 'login' (the login form is open) or 'failed', for the Mac app's mini player.
 async function skip() {
   skipBtn.disabled = true;
   const r = await api.skip().catch(() => ({ ok: false, status: 0 }));
@@ -97,10 +98,11 @@ async function skip() {
   if (r.status === 401) {
     flashSkip('LOGIN NEEDED', 'var(--amber)');
     openLogin();
-    return;
+    return 'login';
   }
   flashSkip(r.ok ? 'SKIPPED' : 'FAILED', r.ok ? 'var(--green)' : 'var(--amber)');
   if (r.ok) setTimeout(() => { nowPlaying.pollNow(); wjc3Poller.pollNow(); }, 2500);
+  return r.ok ? 'ok' : 'failed';
 }
 
 function openLogin() { loginMsg.textContent = ''; loginStrip.hidden = false; loginPw.focus(); }
@@ -202,9 +204,14 @@ philWrap.addEventListener('click', () => {
 
 // The Mac app's Dock menu works the knob, and labels itself from state():
 // live (a station or the bulletin: Stop), playing (a library song: Pause),
-// paused or stopped (Play), none (nothing to play yet).
+// paused or stopped (Play), none (nothing to play yet). Its WJC3 mini player
+// uses wjc3() (active: tuned to WJC3, locked: receiving), toggleWjc3() (WJC3
+// mode's TUNE IN / DISENGAGE) and skip().
 window.discoveryPlayback = {
   toggle: () => philWrap.click(),
+  wjc3: () => ({ active: wjc3Active(), locked: wjc3Active() && !!streamPlayer?.playing }),
+  toggleWjc3: () => wjc3El.tune.click(),
+  skip: () => skip(),
   state() {
     if (bulletinPlaying) return 'live';
     if (isLibrary() && filePlayer.active) return filePlayer.state === 'paused' ? 'paused' : 'playing';

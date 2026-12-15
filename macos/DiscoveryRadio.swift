@@ -34,7 +34,246 @@ let muteScript = """
 })();
 """
 
-class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
+// MARK: - WJC3 mini player
+// A small panel that stays on top on every desktop (Space) and over full-screen
+// apps. It plays through the main window's page, so there is one audio engine:
+// its buttons call window.discoveryPlayback (toggleWjc3, skip). It reads WJC3's
+// now-playing from AzuraCast itself, so it shows what's on whether or not
+// you're listening. Drag it anywhere; it remembers where. Right-click for its menu.
+
+let amber = NSColor(srgbRed: 0.83, green: 0.51, blue: 0.04, alpha: 1)
+
+final class MiniPanel: NSPanel {
+    override var canBecomeKey: Bool { true }   // borderless panels can't otherwise
+}
+
+// Works on the first click, while another app is in front.
+final class FirstClickButton: NSButton {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+final class ProgressBar: NSView {
+    var fraction: CGFloat = 0 { didSet { if fraction != oldValue { needsDisplay = true } } }
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(white: 1, alpha: 0.12).setFill()
+        bounds.fill()
+        amber.setFill()
+        NSRect(x: 0, y: 0, width: bounds.width * max(0, min(1, fraction)), height: bounds.height).fill()
+    }
+}
+
+final class MiniPlayer: NSObject {
+    let panel: MiniPanel
+    private let art = NSImageView()
+    private let status = NSTextField(labelWithString: "WJC3")
+    private let title = NSTextField(labelWithString: "—")
+    private let artist = NSTextField(labelWithString: "")
+    private let playButton = FirstClickButton()
+    private let skipButton = FirstClickButton()
+    private let bar = ProgressBar()
+    private let nowPlayingURL: URL
+    private let rewrite: (String) -> String
+    private var song = (elapsed: 0.0, duration: 0.0, at: Date())
+    private var artURL: String?
+    private var online: Bool?
+    private var pollTimer: Timer?
+    private var flashUntil = Date.distantPast
+    private var lastStatus = "—"
+
+    var onToggle: () -> Void = {}
+    var onSkip: () -> Void = {}
+    var onShowMain: () -> Void = {}
+    var onHide: () -> Void = {}
+
+    var isVisible: Bool { panel.isVisible }
+
+    // rewrite: the page's homeUrl(), so a .home start address polls and loads art on the LAN.
+    init(nowPlayingURL: URL, rewrite: @escaping (String) -> String) {
+        self.nowPlayingURL = nowPlayingURL
+        self.rewrite = rewrite
+        let size = NSSize(width: 360, height: 84)
+        panel = MiniPanel(contentRect: NSRect(origin: .zero, size: size),
+                          styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        super.init()
+
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.hidesOnDeactivate = false
+        panel.isMovableByWindowBackground = true
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.title = "WJC3 Mini Player"
+
+        let bg = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
+        bg.material = .hudWindow
+        bg.blendingMode = .behindWindow
+        bg.state = .active
+        bg.wantsLayer = true
+        bg.layer?.cornerRadius = 10
+        bg.layer?.masksToBounds = true
+        bg.layer?.borderWidth = 1
+        bg.layer?.borderColor = NSColor(white: 1, alpha: 0.08).cgColor
+        panel.contentView = bg
+
+        art.frame = NSRect(x: 10, y: 10, width: 64, height: 64)
+        art.imageScaling = .scaleProportionallyUpOrDown
+        art.wantsLayer = true
+        art.layer?.cornerRadius = 4
+        art.layer?.masksToBounds = true
+        art.layer?.backgroundColor = NSColor(white: 0, alpha: 0.35).cgColor
+        art.contentTintColor = NSColor(white: 1, alpha: 0.3)
+        art.toolTip = "Double-click to open Discovery Radio"
+        let dbl = NSClickGestureRecognizer(target: self, action: #selector(showMain(_:)))
+        dbl.numberOfClicksRequired = 2
+        art.addGestureRecognizer(dbl)
+        showPlaceholderArt()
+
+        status.frame = NSRect(x: 84, y: 58, width: 190, height: 14)
+        status.font = .monospacedSystemFont(ofSize: 9, weight: .medium)
+        status.textColor = amber
+        title.frame = NSRect(x: 84, y: 38, width: 190, height: 18)
+        title.font = .systemFont(ofSize: 13, weight: .semibold)
+        title.textColor = .white
+        artist.frame = NSRect(x: 84, y: 21, width: 190, height: 16)
+        artist.font = .systemFont(ofSize: 11)
+        artist.textColor = NSColor(white: 1, alpha: 0.6)
+        for label in [status, title, artist] {
+            label.lineBreakMode = .byTruncatingTail
+            label.cell?.truncatesLastVisibleLine = true
+        }
+
+        for (button, frame, action) in [(playButton, NSRect(x: 280, y: 26, width: 34, height: 34), #selector(toggle(_:))),
+                                        (skipButton, NSRect(x: 318, y: 28, width: 30, height: 30), #selector(skip(_:)))] {
+            button.frame = frame
+            button.isBordered = false
+            button.imagePosition = .imageOnly
+            button.imageScaling = .scaleProportionallyDown
+            button.contentTintColor = amber
+            button.target = self
+            button.action = action
+        }
+        playButton.image = symbol("play.fill", 20)
+        skipButton.image = symbol("forward.end.fill", 15)
+        skipButton.toolTip = "Skip this song (needs a login)"
+        skipButton.isEnabled = false
+
+        bar.frame = NSRect(x: 84, y: 10, width: 264, height: 2)
+
+        [art, status, title, artist, playButton, skipButton, bar].forEach(bg.addSubview)
+
+        let menu = NSMenu()
+        let open = NSMenuItem(title: "Open Discovery Radio", action: #selector(showMain(_:)), keyEquivalent: "")
+        open.target = self
+        menu.addItem(open)
+        let close = NSMenuItem(title: "Close Mini Player", action: #selector(close(_:)), keyEquivalent: "")
+        close.target = self
+        menu.addItem(close)
+        bg.menu = menu
+
+        // Top right of the screen the first time; after that wherever it was left.
+        if let screen = NSScreen.main?.visibleFrame {
+            panel.setFrameOrigin(NSPoint(x: screen.maxX - size.width - 20, y: screen.maxY - size.height - 20))
+        }
+        panel.setFrameAutosaveName("WJC3MiniPlayer")
+    }
+
+    private func symbol(_ name: String, _ size: CGFloat) -> NSImage? {
+        NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: size, weight: .regular))
+    }
+
+    private func showPlaceholderArt() {
+        artURL = nil
+        art.image = symbol("music.note", 26)
+    }
+
+    func show() {
+        panel.orderFrontRegardless()
+        poll()
+        pollTimer?.invalidate()
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.poll() }
+    }
+
+    func hide() {
+        panel.orderOut(nil)
+        pollTimer?.invalidate()
+        pollTimer = nil
+    }
+
+    @objc private func toggle(_ sender: Any?) { onToggle() }
+    @objc private func skip(_ sender: Any?) { onSkip() }
+    @objc private func showMain(_ sender: Any?) { onShowMain() }
+    @objc private func close(_ sender: Any?) { onHide() }
+
+    // From the page once a second: tuned to WJC3 (active) and receiving (locked).
+    func update(active: Bool, locked: Bool) {
+        playButton.image = symbol(active ? "stop.fill" : "play.fill", 20)
+        playButton.toolTip = active ? "Stop WJC3" : "Play WJC3"
+        skipButton.isEnabled = locked
+        lastStatus = locked ? "RECEIVING" : active ? "ACQUIRING"
+            : online == true ? "ON AIR" : online == false ? "OFF AIR" : "—"
+        if Date() >= flashUntil { status.stringValue = "WJC3 · " + lastStatus }
+        tick()
+    }
+
+    // A short message in the status line (SKIPPED, LOGIN NEEDED).
+    func flash(_ text: String) {
+        flashUntil = Date().addingTimeInterval(2.5)
+        status.stringValue = "WJC3 · " + text
+    }
+
+    func pollSoon() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in self?.poll() }
+    }
+
+    private func tick() {
+        guard song.duration > 0 else { bar.fraction = 0; return }
+        let t = min(song.duration, song.elapsed + Date().timeIntervalSince(song.at))
+        bar.fraction = CGFloat(t / song.duration)
+    }
+
+    private func poll() {
+        var req = URLRequest(url: nowPlayingURL)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 8
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
+            let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+            DispatchQueue.main.async { self?.render(json) }
+        }.resume()
+    }
+
+    private func render(_ d: [String: Any]?) {
+        guard let d = d else { online = nil; return }
+        let isOnline = (d["is_online"] as? Bool) ?? true
+        online = isOnline
+        let np = d["now_playing"] as? [String: Any]
+        let s = np?["song"] as? [String: Any]
+        title.stringValue = isOnline ? ((s?["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "—") : "Station offline"
+        artist.stringValue = isOnline ? (s?["artist"] as? String ?? "") : ""
+        panel.title = "WJC3: " + title.stringValue
+        song = (elapsed: (np?["elapsed"] as? NSNumber)?.doubleValue ?? 0,
+                duration: isOnline ? ((np?["duration"] as? NSNumber)?.doubleValue ?? 0) : 0,
+                at: Date())
+        tick()
+        let artString = isOnline ? (s?["art"] as? String).map(rewrite) : nil
+        guard let a = artString, let url = URL(string: a) else { showPlaceholderArt(); return }
+        guard a != artURL else { return }
+        artURL = a
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+            let image = data.flatMap(NSImage.init(data:))
+            DispatchQueue.main.async {
+                guard let self = self, self.artURL == a else { return }
+                if let image = image { self.art.image = image } else { self.showPlaceholderArt() }
+            }
+        }.resume()
+    }
+}
+
+class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
+    var mini: MiniPlayer!
+    var miniMenuItem: NSMenuItem!
     var window: NSWindow!
     var webView: WKWebView!
     var startURL: URL!
@@ -76,9 +315,27 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         window.contentView = webView
         window.center()
         window.setFrameAutosaveName("DiscoveryRadioWindow")
-        window.makeKeyAndOrderFront(nil)
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+
+        // WJC3's AzuraCast; on a .home start address the LAN name, as the page's homeUrl() does.
+        let home = startURL.host?.hasSuffix(".home") ?? false
+        let publicPrefix = "https://radio.ravijankar.com/"
+        let rewrite: (String) -> String = { s in
+            home && s.hasPrefix(publicPrefix) ? "http://azuracast.home/" + s.dropFirst(publicPrefix.count) : s
+        }
+        mini = MiniPlayer(nowPlayingURL: URL(string: rewrite(publicPrefix + "api/nowplaying/jc3_radio"))!, rewrite: rewrite)
+        mini.onToggle = { [weak self] in self?.toggleWjc3() }
+        mini.onSkip = { [weak self] in self?.skipWjc3() }
+        mini.onShowMain = { [weak self] in self?.showMain() }
+        mini.onHide = { [weak self] in self?.setMini(false) }
 
         NSApp.mainMenu = buildMenu()
+
+        // Reopen as it was at quit: the mini player, and the main window unless only the mini player was showing.
+        let miniOnly = defaults.bool(forKey: "MiniPlayer") && defaults.bool(forKey: "MainHidden")
+        if !miniOnly { window.makeKeyAndOrderFront(nil) }
+        if defaults.bool(forKey: "MiniPlayer") { setMini(true) }
 
         // The Dock menu is built on the spot and can't wait for the page, so keep
         // the playback state fresh here.
@@ -89,17 +346,83 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         if let url = webView?.url, sameSite(url) {
             UserDefaults.standard.set(url.absoluteString, forKey: "LastURL")
         }
+        UserDefaults.standard.set(mini.isVisible, forKey: "MiniPlayer")
+        UserDefaults.standard.set(mini.isVisible && !window.isVisible, forKey: "MainHidden")
     }
 
+    // Closing the main window quits, unless the mini player is up: then the window
+    // only hides (the page, and so the audio, lives on) until the Dock icon or the
+    // mini player brings it back.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         return true
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard sender === window, mini.isVisible else { return true }
+        window.orderOut(nil)
+        return false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !window.isVisible { showMain() }
+        return true
+    }
+
+    func showMain() {
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    // MARK: WJC3 mini player (Window > Mini Player, Cmd-Shift-P; Dock menu)
+
+    func setMini(_ on: Bool) {
+        if on {
+            mini.show()
+            refreshPlayState()
+        } else {
+            mini.hide()
+            if !window.isVisible { showMain() }   // never leave the app with no window
+        }
+        miniMenuItem?.state = on ? .on : .off
+    }
+
+    @objc func toggleMini(_ sender: Any?) { setMini(!mini.isVisible) }
+
+    func toggleWjc3() {
+        webView.evaluateJavaScript("window.discoveryPlayback && window.discoveryPlayback.toggleWjc3 && window.discoveryPlayback.toggleWjc3()") { [weak self] _, _ in
+            self?.refreshPlayState()
+        }
+    }
+
+    // A skip that needs a login opens the main window, where the login form is.
+    func skipWjc3() {
+        webView.callAsyncJavaScript("return window.discoveryPlayback && window.discoveryPlayback.skip ? await window.discoveryPlayback.skip() : 'failed'",
+                                    arguments: [:], in: nil, in: .page) { [weak self] result in
+            guard let self = self else { return }
+            let r = (try? result.get()) as? String ?? "failed"
+            switch r {
+            case "ok": self.mini.flash("SKIPPED"); self.mini.pollSoon()
+            case "login": self.mini.flash("LOGIN NEEDED"); self.showMain()
+            default: self.mini.flash("SKIP FAILED")
+            }
+        }
     }
 
     // MARK: Play / Pause / Stop (Dock menu): the player's knob
 
     func refreshPlayState() {
-        webView.evaluateJavaScript("window.discoveryPlayback ? window.discoveryPlayback.state() : 'none'") { [weak self] result, _ in
-            self?.playState = (result as? String) ?? "none"
+        let js = """
+        (() => { const p = window.discoveryPlayback; if (!p) return null;
+          return JSON.stringify({ state: p.state(), wjc3: p.wjc3 ? p.wjc3() : null }); })()
+        """
+        webView.evaluateJavaScript(js) { [weak self] result, _ in
+            guard let self = self else { return }
+            let d = (result as? String).flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) } as? [String: Any]
+            self.playState = d?["state"] as? String ?? "none"
+            if self.mini.isVisible {
+                let w = d?["wjc3"] as? [String: Any]
+                self.mini.update(active: w?["active"] as? Bool ?? false, locked: w?["locked"] as? Bool ?? false)
+            }
         }
     }
 
@@ -122,6 +445,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         let item = NSMenuItem(title: muted ? "Unmute" : "Mute", action: #selector(toggleMute(_:)), keyEquivalent: "")
         item.target = self
         menu.addItem(item)
+        menu.addItem(NSMenuItem.separator())
+        let miniItem = NSMenuItem(title: mini.isVisible ? "Hide Mini Player" : "Show Mini Player", action: #selector(toggleMini(_:)), keyEquivalent: "")
+        miniItem.target = self
+        menu.addItem(miniItem)
         return menu
     }
 
@@ -203,6 +530,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         let win = NSMenu(title: "Window")
         win.addItem(NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"))
         win.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        win.addItem(NSMenuItem.separator())
+        miniMenuItem = NSMenuItem(title: "Mini Player", action: #selector(toggleMini(_:)), keyEquivalent: "p")
+        miniMenuItem.keyEquivalentModifierMask = [.command, .shift]
+        miniMenuItem.target = self
+        win.addItem(miniMenuItem)
         menu.addItem(submenu(win, "Window"))
         NSApp.windowsMenu = win
 
