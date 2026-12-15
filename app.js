@@ -799,6 +799,8 @@ setInterval(() => {
 // household or admin login. Each view has an address under #library:
 //   #library (albums A–Z by artist)   #library/recent   #library/artists
 //   #library/artist/<id>   #library/album/<id>   #library/search/<words>   #library/queue
+// Browsing never changes what's playing: a song starts only from a play
+// button (a row's ▶, ▶ PLAY, SHUFFLE) or a double-click on its row.
 // Playback: one Queue; the library FilePlayer plays queue.current and buffers
 // the next track in the last 20 s so it starts without a gap. The queue and
 // the position are saved in localStorage and offered as RESUME next time.
@@ -832,7 +834,11 @@ function updateResume() {
 // Highlight the song that is playing, wherever it appears on screen.
 function refreshLibraryPlaying() {
   const id = isLibrary() && filePlayer.active ? queue.current?.id : null;
-  libBody.querySelectorAll('.lib2-track[data-song]').forEach(el => el.classList.toggle('playing', !!id && el.dataset.song === id));
+  const paused = filePlayer.state === 'paused';
+  libBody.querySelectorAll('.lib2-track[data-song]').forEach(el => {
+    el.classList.toggle('playing', !!id && el.dataset.song === id);
+    el.classList.toggle('paused', !!id && el.dataset.song === id && paused);
+  });
   libBody.querySelectorAll('.lib2-track[data-qi]').forEach(el => el.classList.toggle('current', +el.dataset.qi === queue.index));
   updateResume();
 }
@@ -965,8 +971,8 @@ function trackRows(songs, listKey, { showArtist = false, showAlbum = false, numb
     ].filter(Boolean).join(' · ');
     const num = numbers === 'track' ? (t.track || i + 1) : i + 1;
     return `
-    <div class="lib2-track" data-song="${esc(t.id)}" data-act="play" data-list="${listKey}" data-i="${i}">
-      <span class="lib2-track-num">${num}</span>
+    <div class="lib2-track" data-song="${esc(t.id)}" data-dbl="play" data-list="${listKey}" data-i="${i}">
+      <span class="lib2-track-num"><span>${num}</span><button class="lib2-play" data-act="play" data-list="${listKey}" data-i="${i}" title="Play" aria-label="Play"></button></span>
       <span class="lib2-track-main"><div class="lib2-track-title">${esc(t.title)}</div>${sub ? `<div class="lib2-track-sub">${sub}</div>` : ''}</span>
       <span class="lib2-track-dur">${fmtTime(t.duration)}</span>
       <button class="lib2-icon" data-act="add-one" data-list="${listKey}" data-i="${i}" title="Add to queue">＋</button>
@@ -1012,10 +1018,15 @@ async function viewArtists() {
       </div>`).join('')}`;
 }
 
+// ‹ BACK on artist and album pages: the page before when there is one in this
+// visit, otherwise up a level (album → its artist, artist → Artists).
+const backButton = (up, upName) => `<button class="lib2-back" data-act="back" data-up="${esc(up)}">‹ ${libPage?.depth ? 'BACK' : esc(upName)}</button>`;
+
 async function viewArtist(id) {
   const artist = await music.artist(id);
   const albums = (artist.album || []).slice().sort((a, b) => (a.year || 9999) - (b.year || 9999) || a.name.localeCompare(b.name));
   return `
+    ${backButton('#library/artists', 'ARTISTS')}
     <div class="lib2-h"><span class="lib2-h-title">${esc(artist.name)}</span><span class="lib2-h-meta">${albums.length} ALBUM${albums.length === 1 ? '' : 'S'}</span></div>
     <div class="lib2-grid">${albums.map(albumTile).join('')}</div>`;
 }
@@ -1038,6 +1049,7 @@ async function viewAlbum(id) {
   }
   const meta = [album.year, album.genre, `${songs.length} TRACK${songs.length === 1 ? '' : 'S'}`, totalTime(songs)].filter(Boolean).join(' · ');
   return `
+    ${album.artistId ? backButton(`#library/artist/${enc(album.artistId)}`, album.artist || 'ARTIST') : backButton('#library', 'ALBUMS')}
     <div class="lib2-album-head">
       <div class="lib2-cover">${cover(album.coverArt, 600)}</div>
       <div class="lib2-album-info">
@@ -1068,8 +1080,8 @@ async function viewSearch(q) {
 function viewQueue() {
   if (!queue.length) return `<div class="lib2-msg">THE QUEUE IS EMPTY — PLAY OR ＋ AN ALBUM OR TRACK</div>`;
   const rows = queue.songs.map((t, i) => `
-    <div class="lib2-track${i === queue.index ? ' current' : ''}" data-qi="${i}" data-song="${esc(t.id)}" data-act="jump" data-i="${i}">
-      <span class="lib2-track-num">${i + 1}</span>
+    <div class="lib2-track${i === queue.index ? ' current' : ''}" data-qi="${i}" data-song="${esc(t.id)}" data-dbl="jump" data-i="${i}">
+      <span class="lib2-track-num"><span>${i + 1}</span><button class="lib2-play" data-act="jump" data-i="${i}" title="Play" aria-label="Play"></button></span>
       <span class="lib2-track-main"><div class="lib2-track-title">${esc(t.title)}</div><div class="lib2-track-sub">${esc(t.artist)}${t.album ? ' · ' + esc(t.album) : ''}</div></span>
       <span class="lib2-track-dur">${fmtTime(t.duration)}</span>
       <button class="lib2-icon" data-act="remove" data-i="${i}" title="Remove">✕</button>
@@ -1092,14 +1104,31 @@ function loginView() {
     </div>`;
 }
 
-// sub: what follows '#library/' in the address ('' for the album grid).
-async function libRoute(sub = libSub ?? '') {
-  libSub = sub;
+function libView(sub) {
   const [view, ...rest] = sub.split('/');
   const arg = (() => { try { return decodeURIComponent(rest.join('/')); } catch { return rest.join('/'); } })();
   const tab = { '': 'albums', recent: 'recent', artists: 'artists', artist: 'artists', queue: 'queue' }[view] || '';
   document.querySelectorAll('[data-lib-tab]').forEach(a => a.classList.toggle('active', a.dataset.libTab === tab));
-  if (view !== 'search' && document.activeElement !== libSearch) libSearch.value = '';
+  if (document.activeElement !== libSearch) libSearch.value = view === 'search' ? arg : '';
+  return [view, arg];
+}
+
+// The window scrolls, not the library. A new page starts with the library's
+// top in view; a page come back to returns to where it was.
+const libTop = () => Math.max(0, $('libraryPanel').getBoundingClientRect().top + window.scrollY);
+function libScrollTo(y) {
+  if (y == null) { if (window.scrollY > libTop()) window.scrollTo(0, libTop()); }
+  else window.scrollTo(0, y);
+}
+
+// sub: what follows '#library/' in the address ('' for the album grid).
+// scroll: where to put the window once it's drawn (default: the library's top).
+// A redraw of the page on screen (queue changes, retry, login) stays put.
+async function libRoute(sub = libSub ?? '', { scroll } = {}) {
+  const redraw = sub === libSub && scroll == null;
+  libSub = sub;
+  if (libPage) libPage.ready = false;
+  const [view, arg] = libView(sub);
   const builders = {
     '': () => viewAlbums('alphabeticalByArtist', 'Albums'),
     recent: () => viewAlbums('newest', 'Recently added'),
@@ -1116,7 +1145,8 @@ async function libRoute(sub = libSub ?? '') {
     const html = await build();
     if (id !== libRenderId) return;
     libBody.innerHTML = html;
-    if (view !== 'search') libBody.parentElement.scrollTop = 0;
+    if (libPage) libPage.ready = view !== 'queue';   // the queue changes: always redrawn
+    if (!redraw && (view !== 'search' || scroll != null)) libScrollTo(scroll);
   } catch (e) {
     if (id !== libRenderId) return;
     if (e.needsLogin) { libBody.innerHTML = loginView(); libBody.querySelector('input')?.focus(); return; }
@@ -1127,16 +1157,80 @@ async function libRoute(sub = libSub ?? '') {
   refreshLibraryPlaying();
 }
 
+// ── back and forward ──
+// Each library page's history entry gets a key (history.state.lib). Leaving a
+// page keeps what was on screen (HTML, song lists, scroll) under that key, so
+// Back, Forward or ‹ BACK show it as it was, LOAD MORE albums included.
+// depth counts the library pages before it in this visit.
+const LIB_KEEP = 30;
+const libPages = new Map();   // key -> { html, lists, scroll, sub }
+let libPage = null;           // { key, depth, ready } for the page on screen
+
+function keepLibPage() {
+  if (!libPage) return;
+  libPages.delete(libPage.key);
+  libPages.set(libPage.key, { html: libPage.ready ? libBody.innerHTML : null, lists: new Map(libLists), scroll: window.scrollY, sub: libSub });
+  while (libPages.size > LIB_KEEP) libPages.delete(libPages.keys().next().value);
+}
+
+function enterLibPage(sub) {
+  const from = libPage;
+  keepLibPage();
+  let entry = history.state?.lib;
+  if (!entry?.key) {
+    entry = { key: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, depth: from ? from.depth + 1 : 0 };
+    history.replaceState({ ...history.state, lib: entry }, '');
+  }
+  libPage = { key: entry.key, depth: entry.depth, ready: false };
+  const kept = libPages.get(entry.key);
+  if (kept?.html != null && kept.sub === sub) {
+    libRenderId++;   // drop a page still loading
+    libSub = sub;
+    libView(sub);
+    libLists.clear();
+    kept.lists.forEach((v, k) => libLists.set(k, v));
+    libBody.innerHTML = kept.html;
+    libPage.ready = true;
+    libScrollTo(kept.scroll);
+    refreshLibraryPlaying();
+  } else {
+    libRoute(sub, { scroll: kept?.sub === sub ? kept.scroll : undefined });
+  }
+}
+
+function leaveLibrary() {
+  keepLibPage();
+  libPage = null;
+}
+
 // ── actions (one listener for every button and row in the library) ──
 libBody.addEventListener('click', async e => {
   const el = e.target.closest('[data-act]');
   if (!el || e.target.closest('a[href^="#library/"]')) return;
-  const { act, list, i } = el.dataset;
+  libAction(el.dataset.act, el, e);
+});
+
+// Double-click a song's row to play it (a single click does nothing, so
+// browsing can't stop the song that's on).
+libBody.addEventListener('dblclick', e => {
+  const row = e.target.closest('.lib2-track[data-dbl]');
+  if (!row || e.target.closest('button, a')) return;
+  window.getSelection()?.removeAllRanges();
+  libAction(row.dataset.dbl, row, e);
+});
+
+async function libAction(act, el, e) {
+  const { list, i } = el.dataset;
   const songs = libLists.get(list) || [];
   const n = +i || 0;
+  // The second click of a double-click on a play button would pause what it just started.
+  if (e.type === 'click' && e.detail > 1 && ['play', 'jump', 'shuffle'].includes(act)) return;
   switch (act) {
+    case 'back':
+      if (libPage?.depth) history.back(); else location.hash = el.dataset.up;
+      break;
     case 'play':
-      if (isLibrary() && filePlayer.active && queue.current?.id === songs[n]?.id && el.classList.contains('lib2-track')) { filePlayer.toggle(); return; }
+      if (isLibrary() && filePlayer.active && queue.current?.id === songs[n]?.id && el.closest('.lib2-track')) { filePlayer.toggle(); return; }
       scrobbleIfHeard();
       queue.set(songs, n); playQueue(); break;
     case 'shuffle': scrobbleIfHeard(); queue.set(shuffled(songs), 0); playQueue(); break;
@@ -1172,7 +1266,7 @@ libBody.addEventListener('click', async e => {
       break;
     case 'retry': libRoute(); break;
   }
-});
+}
 
 $('libResume').addEventListener('click', e => {
   if (e.target.closest('[data-act="resume"]') && queue.current) playQueue({ startAt: resumeAt });
@@ -1198,7 +1292,7 @@ libSearch.addEventListener('input', () => {
   searchTimer = setTimeout(() => {
     const q = libSearch.value.trim();
     const target = q ? '#library/search/' + enc(q) : '#library';
-    if (location.hash.startsWith('#library/search/')) { history.replaceState(null, '', target); libRoute(target.replace(/^#library\/?/, '')); }
+    if (location.hash.startsWith('#library/search/')) { history.replaceState(history.state, '', target); libRoute(target.replace(/^#library\/?/, '')); }
     else location.hash = target;
   }, 300);
 });
@@ -1375,7 +1469,7 @@ function showMode(hash) {
   if (!MODES.includes(mode)) mode = 'stations';
   document.querySelectorAll('[data-mode-panel]').forEach(p => { p.hidden = p.dataset.modePanel !== mode; });
   document.querySelectorAll('.mode-btn[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
-  if (mode === 'library') libRoute(rest.join('/'));
+  if (mode === 'library') enterLibPage(rest.join('/')); else leaveLibrary();
   if (mode === 'wjc3') wjc3Poller.start(); else wjc3Poller.stop();
 }
 

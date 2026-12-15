@@ -54,7 +54,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
             WKUserScript(source: muteScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
 
         webView = WKWebView(frame: .zero, configuration: config)
-        webView.allowsBackForwardNavigationGestures = false
+        webView.allowsBackForwardNavigationGestures = true   // two-finger swipe = History > Back / Forward
         webView.navigationDelegate = self
         webView.uiDelegate = self
 
@@ -189,6 +189,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         view.addItem(fullScreen)
         menu.addItem(submenu(view, "View"))
 
+        // The player's pages (modes, library artists and albums) are history
+        // entries in one document, so Back and Forward stay in the player.
+        let history = NSMenu(title: "History")
+        let back = NSMenuItem(title: "Back", action: #selector(goBack(_:)), keyEquivalent: "[")
+        back.target = self
+        history.addItem(back)
+        let forward = NSMenuItem(title: "Forward", action: #selector(goForward(_:)), keyEquivalent: "]")
+        forward.target = self
+        history.addItem(forward)
+        menu.addItem(submenu(history, "History"))
+
         let win = NSMenu(title: "Window")
         win.addItem(NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"))
         win.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
@@ -209,6 +220,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
     @objc func showMode(_ sender: NSMenuItem) {
         guard let mode = sender.representedObject as? String else { return }
         webView.evaluateJavaScript("location.hash = '#\(mode)'", completionHandler: nil)
+    }
+
+    @objc func goBack(_ sender: Any?) { webView.goBack() }
+    @objc func goForward(_ sender: Any?) { webView.goForward() }
+
+    // Back and Forward are greyed out when there's nowhere to go.
+    @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(goBack(_:)) { return webView.canGoBack }
+        if item.action == #selector(goForward(_:)) { return webView.canGoForward }
+        return true
     }
 
     @objc func reloadPage(_ sender: Any?) {
