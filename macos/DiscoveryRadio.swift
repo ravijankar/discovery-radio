@@ -40,6 +40,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
     var startURL: URL!
     var muted = false
     var muteMenuItem: NSMenuItem!
+    var playState = "none"   // from the page's discoveryPlayback.state(), for the Dock menu
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let defaults = UserDefaults.standard
@@ -78,6 +79,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         window.makeKeyAndOrderFront(nil)
 
         NSApp.mainMenu = buildMenu()
+
+        // The Dock menu is built on the spot and can't wait for the page, so keep
+        // the playback state fresh here.
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refreshPlayState() }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -90,10 +95,30 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         return true
     }
 
+    // MARK: Play / Pause / Stop (Dock menu): the player's knob
+
+    func refreshPlayState() {
+        webView.evaluateJavaScript("window.discoveryPlayback ? window.discoveryPlayback.state() : 'none'") { [weak self] result, _ in
+            self?.playState = (result as? String) ?? "none"
+        }
+    }
+
+    @objc func togglePlay(_ sender: Any?) {
+        webView.evaluateJavaScript("window.discoveryPlayback && window.discoveryPlayback.toggle()") { [weak self] _, _ in
+            self?.refreshPlayState()
+        }
+    }
+
     // MARK: Mute / Unmute (Dock menu, View menu, Cmd-Shift-M)
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let menu = NSMenu()
+        menu.autoenablesItems = false
+        let title = ["live": "Stop", "playing": "Pause"][playState] ?? "Play"
+        let play = NSMenuItem(title: title, action: #selector(togglePlay(_:)), keyEquivalent: "")
+        play.target = self
+        play.isEnabled = playState != "none"
+        menu.addItem(play)
         let item = NSMenuItem(title: muted ? "Unmute" : "Mute", action: #selector(toggleMute(_:)), keyEquivalent: "")
         item.target = self
         menu.addItem(item)

@@ -200,6 +200,19 @@ philWrap.addEventListener('click', () => {
   }
 });
 
+// The Mac app's Dock menu works the knob, and labels itself from state():
+// live (a station or the bulletin: Stop), playing (a library song: Pause),
+// paused or stopped (Play), none (nothing to play yet).
+window.discoveryPlayback = {
+  toggle: () => philWrap.click(),
+  state() {
+    if (bulletinPlaying) return 'live';
+    if (isLibrary() && filePlayer.active) return filePlayer.state === 'paused' ? 'paused' : 'playing';
+    if (streamPlayer?.active) return 'live';
+    return currentStation ? 'stopped' : 'none';
+  },
+};
+
 function allOff() {
   document.querySelectorAll('.station-item').forEach(el => el.classList.remove('active'));
 }
