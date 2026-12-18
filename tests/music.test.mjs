@@ -20,6 +20,8 @@ test('client: builds URLs, unwraps lists, flags 401 as needsLogin', async () => 
   assert.deepEqual((await m.artists()).map(a => a.id), ['a1', 'b1']);
   assert.deepEqual(await m.albums({ type: 'newest', size: 10, offset: 20 }), []);
   assert.equal(calls[1], '/api/music/getAlbumList2?type=newest&size=10&offset=20');
+  await m.albums({ type: 'byGenre', genre: 'Radio Show', size: 100 });
+  assert.equal(calls[2], '/api/music/getAlbumList2?type=byGenre&size=100&offset=0&genre=Radio+Show');
   await assert.rejects(m.album('x'), e => e instanceof MusicError && e.needsLogin && e.message === 'login required');
   assert.equal(m.streamUrl('s 1'), '/api/music/stream?id=s+1');
   assert.equal(m.coverUrl('al-1', 300), '/api/music/getCoverArt?id=al-1&size=300');

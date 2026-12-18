@@ -497,7 +497,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         menu.addItem(submenu(edit, "Edit"))
 
         let view = NSMenu(title: "View")
-        for (i, mode) in [("Stations", "stations"), ("WJC3", "wjc3"), ("Library", "library")].enumerated() {
+        for (i, mode) in [("Stations", "stations"), ("WJC3", "wjc3"), ("Library", "library"), ("Shows", "shows")].enumerated() {
             let item = NSMenuItem(title: mode.0, action: #selector(showMode(_:)), keyEquivalent: "\(i + 1)")
             item.representedObject = mode.1
             item.target = self
@@ -548,7 +548,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         return item
     }
 
-    // The player keeps its mode in the address (#stations, #wjc3, #library); playback carries on.
+    // The player keeps its mode in the address (#stations, #wjc3, #library, #shows); playback carries on.
     @objc func showMode(_ sender: NSMenuItem) {
         guard let mode = sender.representedObject as? String else { return }
         webView.evaluateJavaScript("location.hash = '#\(mode)'", completionHandler: nil)

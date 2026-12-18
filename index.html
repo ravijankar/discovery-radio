@@ -17,7 +17,7 @@
       "./shared/api.js": "./shared/api.js?v=042f1f17",
       "./shared/file-player.js": "./shared/file-player.js?v=8668ccc3",
       "./shared/home-url.js": "./shared/home-url.js?v=f6417fb8",
-      "./shared/music.js": "./shared/music.js?v=34afd7f2",
+      "./shared/music.js": "./shared/music.js?v=84f1d587",
       "./shared/now-playing.js": "./shared/now-playing.js?v=48489cfc",
       "./shared/player-core.js": "./shared/player-core.js?v=55a06310",
       "./shared/screens.js": "./shared/screens.js?v=dadcee45",
@@ -26,7 +26,7 @@
       "./shared/ui/meters.js": "./shared/ui/meters.js?v=6fda1e91"
     }
   }</script>
-  <link rel="stylesheet" href="style.css?v=d04c2045">
+  <link rel="stylesheet" href="style.css?v=ec92f414">
 </head>
 <body>
 
@@ -79,6 +79,7 @@
       <a class="mode-btn active" href="#stations" data-mode="stations">STATIONS</a>
       <a class="mode-btn"        href="#wjc3"     data-mode="wjc3">WJC3</a>
       <a class="mode-btn"        href="#library"  data-mode="library">LIBRARY</a>
+      <a class="mode-btn"        href="#shows"    data-mode="shows">SHOWS</a>
     </div>
 
     <!-- Stations mode -->
@@ -172,6 +173,15 @@
         <button class="lib2-btn primary" data-act="resume">▶ RESUME</button>
       </div>
       <div class="lib2-body" id="libBody"></div>
+    </div>
+
+    <!-- Shows mode: saved radio broadcasts -->
+    <div id="showsPanel" data-mode-panel="shows" hidden>
+      <div class="sec-header">
+        <div class="sec-label">Saved Broadcasts</div>
+        <div class="sec-line"></div>
+      </div>
+      <div class="lib2-body" id="showsBody"></div>
     </div>
 
   </div>
@@ -376,7 +386,7 @@
 </div>
 
 <script src="stations.js?v=2d31bad1"></script>
-<script type="module" src="app.js?v=a47c9f05"></script>
+<script type="module" src="app.js?v=f864e889"></script>
 <script src="shared/screens.js?v=dadcee45"></script>
 <script>
   new DiscoveryScreen(document.getElementById('dScreen1')).start();

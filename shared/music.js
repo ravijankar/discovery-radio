@@ -43,9 +43,9 @@ export function createMusic({ base = '/api/music', fetchImpl = (...a) => fetch(.
     artists: async () => (await call('getArtists')).artists?.index?.flatMap(i => i.artist || []) || [],
     artist: async id => (await call('getArtist', { id })).artist,
     album: async id => (await call('getAlbum', { id })).album,
-    /** type: alphabeticalByName | alphabeticalByArtist | newest | recent | frequent | random | starred */
-    albums: async ({ type = 'alphabeticalByArtist', size = 60, offset = 0 } = {}) =>
-      (await call('getAlbumList2', { type, size, offset })).albumList2?.album || [],
+    /** type: alphabeticalByName | alphabeticalByArtist | newest | recent | frequent | random | starred | byGenre (with genre) */
+    albums: async ({ type = 'alphabeticalByArtist', size = 60, offset = 0, genre } = {}) =>
+      (await call('getAlbumList2', { type, size, offset, genre })).albumList2?.album || [],
     search: async (query, { artists = 8, albums = 24, songs = 40 } = {}) => {
       const r = (await call('search3', { query, artistCount: artists, albumCount: albums, songCount: songs })).searchResult3 || {};
       return { artists: r.artist || [], albums: r.album || [], songs: r.song || [] };
@@ -58,8 +58,10 @@ export function createMusic({ base = '/api/music', fetchImpl = (...a) => fetch(.
 
 export const music = createMusic();
 
-// Only what the player and the saved queue need from a Subsonic song.
-const SONG_FIELDS = ['id', 'title', 'artist', 'artistId', 'album', 'albumId', 'coverArt', 'duration', 'track', 'discNumber', 'year'];
+// Only what the player and the saved queue need from a Subsonic song
+// (genre tells a saved radio show episode, genre RADIO_SHOW_GENRE, from a song).
+const SONG_FIELDS = ['id', 'title', 'artist', 'artistId', 'album', 'albumId', 'coverArt', 'duration', 'track', 'discNumber', 'year', 'genre'];
+export const RADIO_SHOW_GENRE = 'Radio Show';   // set by radio-tracklist's fetch_shows.py
 export const slimSong = s => Object.fromEntries(SONG_FIELDS.filter(k => s?.[k] !== undefined).map(k => [k, s[k]]));
 
 export class Queue {

@@ -1607,3 +1607,17 @@ a.mode-btn { text-decoration: none; text-align: center; display: block; }
 .lib2-tabs { gap: 0.4rem 1.1rem; }
 .lib2-tabs a { letter-spacing: 0.25em; }
 .lib2-actions .lib2-btn { letter-spacing: 0.15em; }
+
+/* shows mode: saved radio broadcasts */
+#showsPanel { container-type: inline-size; }
+.show + .show { margin-top: 2.2rem; }
+.show-head { display: flex; gap: 1.1rem; align-items: flex-end; margin-bottom: 0.9rem; }
+.show-head .lib2-cover { width: 96px; flex-shrink: 0; }
+.show-info { min-width: 0; }
+.show-title { font-size: 0.95rem; letter-spacing: 0.06em; color: var(--white); margin-top: 0.25rem; text-transform: uppercase; overflow-wrap: anywhere; }
+.show-ep-bar { height: 2px; background: var(--border2); margin-top: 0.35rem; }
+.show-ep-fill { height: 100%; background: var(--amber-dim); }
+.show-ep.heard .lib2-track-title, .show-ep.heard .lib2-track-dur { color: var(--white-faint); }
+.show-ep.heard .show-ep-fill { background: var(--border); }
+.show-ep.started .lib2-track-dur { color: var(--amber); }
+.show-more { margin-top: 0.8rem; }

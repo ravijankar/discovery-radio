@@ -5,7 +5,7 @@
 // ═══════════════════════════════════════════
 import { StreamPlayer } from './shared/player-core.js';
 import { FilePlayer } from './shared/file-player.js';
-import { music, Queue, shuffled } from './shared/music.js';
+import { music, Queue, shuffled, RADIO_SHOW_GENRE } from './shared/music.js';
 import { createPoller } from './shared/now-playing.js';
 import { api } from './shared/api.js';
 import { homeUrl } from './shared/home-url.js';
@@ -825,7 +825,10 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const enc = encodeURIComponent;
 
 function saveQueue() {
-  if (isLibrary() && filePlayer.active) resumeAt = Math.floor(filePlayer.currentTime);
+  if (isLibrary() && filePlayer.active) {
+    resumeAt = Math.floor(filePlayer.currentTime);
+    if (isEpisode(queue.current)) noteEpisode(queue.current, resumeAt);
+  }
   try { localStorage.setItem(QUEUE_KEY, JSON.stringify({ ...queue.toJSON(), at: resumeAt })); } catch { /* full or blocked */ }
   $('libQueueCount').textContent = queue.length || '';
   updateResume();
@@ -838,11 +841,11 @@ function updateResume() {
   if (show) $('libResumeText').textContent = `${song.title} — ${song.artist || ''}${resumeAt ? ' · ' + fmtTime(resumeAt) : ''}`;
 }
 
-// Highlight the song that is playing, wherever it appears on screen.
+// Highlight the song that is playing, wherever it appears on screen (library or shows).
 function refreshLibraryPlaying() {
   const id = isLibrary() && filePlayer.active ? queue.current?.id : null;
   const paused = filePlayer.state === 'paused';
-  libBody.querySelectorAll('.lib2-track[data-song]').forEach(el => {
+  document.querySelectorAll('#libBody .lib2-track[data-song], #showsBody .lib2-track[data-song]').forEach(el => {
     el.classList.toggle('playing', !!id && el.dataset.song === id);
     el.classList.toggle('paused', !!id && el.dataset.song === id && paused);
   });
@@ -930,6 +933,7 @@ filePlayer.addEventListener('state', e => {
     saveQueue();
   } else if (state === 'ended') {
     scrobbleIfHeard(true);
+    if (isEpisode(queue.current)) { noteEpisode(queue.current, 0, true); refreshShows(); }
     if (!playQueueNext()) {
       filePlayer.stop();
       stopLibraryProgress();
@@ -1279,17 +1283,20 @@ $('libResume').addEventListener('click', e => {
   if (e.target.closest('[data-act="resume"]') && queue.current) playQueue({ startAt: resumeAt });
 });
 
-libBody.addEventListener('submit', async e => {
-  const form = e.target.closest('[data-form="login"]');
-  if (!form) return;
-  e.preventDefault();
-  const input = form.querySelector('input'), msg = libBody.querySelector('.lib2-login-msg');
-  msg.textContent = 'VERIFYING…';
-  const { ok, status } = await api.login(input.value).catch(() => ({ ok: false, status: 0 }));
-  if (!ok) { msg.textContent = status === 429 ? 'TOO MANY ATTEMPTS — TRY LATER' : 'ACCESS DENIED'; input.select(); return; }
-  addLog('OPERATOR AUTHENTICATED', 'ok');
-  libRoute();
-});
+// The login form in the library or shows panel; after it, redraw that panel.
+for (const [body, redraw] of [[libBody, () => libRoute()], [$('showsBody'), () => renderShows()]]) {
+  body.addEventListener('submit', async e => {
+    const form = e.target.closest('[data-form="login"]');
+    if (!form) return;
+    e.preventDefault();
+    const input = form.querySelector('input'), msg = body.querySelector('.lib2-login-msg');
+    msg.textContent = 'VERIFYING…';
+    const { ok, status } = await api.login(input.value).catch(() => ({ ok: false, status: 0 }));
+    if (!ok) { msg.textContent = status === 429 ? 'TOO MANY ATTEMPTS — TRY LATER' : 'ACCESS DENIED'; input.select(); return; }
+    addLog('OPERATOR AUTHENTICATED', 'ok');
+    redraw();
+  });
+}
 
 // Search as you type; the address follows (#library/search/<words>) without
 // piling up history entries.
@@ -1316,8 +1323,9 @@ const libDuration      = $('libDuration');
 
 function fmtTime(s) {
   if (s == null || !isFinite(s) || s < 0) return '—';
-  const m = Math.floor(s / 60), sec = Math.floor(s % 60);
-  return m + ':' + String(sec).padStart(2, '0');
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = Math.floor(s % 60);
+  const mmss = String(sec).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${mmss}` : `${m}:${mmss}`;
 }
 
 function startLibraryProgress() {
@@ -1343,6 +1351,7 @@ setInterval(() => {
   libProgressFill.style.width = (isFinite(dur) && dur > 0) ? (cur / dur * 100) + '%' : '0%';
   // Buffer the next song near the end so it starts without a gap.
   if (isFinite(dur) && dur - cur < 20 && queue.upNext) filePlayer.preload(music.streamUrl(queue.upNext.id));
+  if (isEpisode(queue.current)) tickEpisodeRow(queue.current.id, cur, dur);
   if (Date.now() - lastQueueSave > 5000) { lastQueueSave = Date.now(); saveQueue(); }
 }, 500);
 
@@ -1466,10 +1475,184 @@ wjc3El.tune.addEventListener('click', () => {
 });
 wjc3El.skip.addEventListener('click', skip);
 
+// ── SHOWS MODE ───────────────────────────────
+// Saved radio broadcasts: radio-tracklist's fetch_shows.py downloads episodes
+// into Library/Radio Shows/<show>/ and tags each show as one album, genre
+// "Radio Show", so Navidrome lists them. Each show lists its episodes newest
+// first. An episode plays through the library's FilePlayer like a song (one
+// episode becomes the queue), so the bulletin, RESUME, the Dock menu and the
+// progress bar all work; where each episode was left is kept per episode in
+// localStorage (discovery_show_progress), so PLAY picks up there.
+const SHOW_KEY = 'discovery_show_progress';
+const SHOW_LATEST = 6;                      // episodes shown before ALL EPISODES
+const showsBody = $('showsBody');
+const showProgress = (() => { try { return JSON.parse(localStorage.getItem(SHOW_KEY)) || {}; } catch { return {}; } })();
+const showsExpanded = new Set();            // shows with every episode open
+const showLists = new Map();                // album id -> { album, episodes } on screen
+let showsRenderId = 0;
+
+function isEpisode(song) { return song?.genre === RADIO_SHOW_GENRE; }
+
+// at: seconds in; heard: listened to the end (or marked so). Near the end counts as heard.
+function noteEpisode(song, at, heard) {
+  const d = song.duration || 0;
+  const done = heard ?? (d > 0 && at >= d - 60);
+  if (!done && at < 10) delete showProgress[song.id];
+  else showProgress[song.id] = done ? { done: true } : { at };
+  try { localStorage.setItem(SHOW_KEY, JSON.stringify(showProgress)); } catch { /* full or blocked */ }
+}
+
+// Titles are the air date and hour ("2026-12-09 · 9 AM"); older ones the file name ("20261209090000-…").
+function episodeWhen(t) {
+  const m = /^(\d{4})-?(\d{2})-?(\d{2})/.exec(t.title || '');
+  if (!m) return { key: t.title || '', label: t.title || '' };
+  const date = new Date(+m[1], +m[2] - 1, +m[3]);
+  const hour = / · (.+)$/.exec(t.title)?.[1];
+  const label = date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) + (hour ? ' · ' + hour : '');
+  return { key: m[1] + m[2] + m[3] + (t.title || ''), label };
+}
+
+function episodeState(t) {
+  const p = showProgress[t.id];
+  if (p?.done) return { text: 'HEARD', pct: 100, cls: 'heard' };
+  if (p?.at && t.duration) return { text: `${fmtTime(t.duration - p.at)} LEFT`, pct: p.at / t.duration * 100, cls: 'started' };
+  return { text: fmtTime(t.duration), pct: 0, cls: '' };
+}
+
+function episodeRow(t, showId, i) {
+  const st = episodeState(t);
+  return `
+    <div class="lib2-track show-ep ${st.cls}" data-song="${esc(t.id)}" data-show="${esc(showId)}" data-i="${i}">
+      <span class="lib2-track-num"><span>${st.cls === 'heard' ? '✓' : '·'}</span><button class="lib2-play" data-act="play" data-show="${esc(showId)}" data-i="${i}" title="Play" aria-label="Play"></button></span>
+      <span class="lib2-track-main">
+        <div class="lib2-track-title">${esc(episodeWhen(t).label)}</div>
+        <div class="show-ep-bar"><div class="show-ep-fill" style="width:${st.pct}%"></div></div>
+      </span>
+      <span class="lib2-track-dur" data-ep-left>${st.text}</span>
+      <button class="lib2-icon" data-act="heard" data-show="${esc(showId)}" data-i="${i}" title="${st.cls === 'heard' ? 'Mark as not heard' : 'Mark as heard'}">${st.cls === 'heard' ? '↺' : '✓'}</button>
+    </div>`;
+}
+
+function showSection(album, episodes) {
+  const open = showsExpanded.has(album.id);
+  const shown = open ? episodes : episodes.slice(0, SHOW_LATEST);
+  const unheard = episodes.filter(t => !showProgress[t.id]?.done).length;
+  return `
+    <section class="show" data-show-id="${esc(album.id)}">
+      <div class="show-head">
+        <div class="lib2-cover">${cover(album.coverArt, 300)}</div>
+        <div class="show-info">
+          <div class="lib2-kicker">${esc(album.artist || 'RADIO')}</div>
+          <div class="show-title">${esc(album.name)}</div>
+          <div class="lib2-album-meta">${episodes.length} EPISODE${episodes.length === 1 ? '' : 'S'}${unheard ? ` · ${unheard} NOT HEARD` : ''}</div>
+        </div>
+      </div>
+      <div class="lib2-tracks">${shown.map((t, i) => episodeRow(t, album.id, i)).join('')}</div>
+      ${episodes.length > SHOW_LATEST ? `<button class="lib2-btn show-more" data-act="expand" data-show="${esc(album.id)}">${open ? 'LATEST ONLY' : `ALL ${episodes.length} EPISODES`}</button>` : ''}
+    </section>`;
+}
+
+async function renderShows() {
+  const id = ++showsRenderId;
+  if (!showsBody.children.length) showsBody.innerHTML = '<div class="lib2-msg">ACCESSING ARCHIVE…</div>';
+  try {
+    const albums = await music.albums({ type: 'byGenre', genre: RADIO_SHOW_GENRE, size: 200 });
+    const shows = await Promise.all(albums.map(a => music.album(a.id)));
+    if (id !== showsRenderId) return;
+    showLists.clear();
+    const sections = shows
+      .map(album => {
+        const episodes = (album.song || []).slice().sort((a, b) => episodeWhen(b).key.localeCompare(episodeWhen(a).key));
+        showLists.set(album.id, { album, episodes });
+        return { album, episodes, latest: episodeWhen(episodes[0] || {}).key };
+      })
+      .sort((a, b) => b.latest.localeCompare(a.latest));   // the show with the newest episode first
+    showsBody.innerHTML = sections.length
+      ? sections.map(x => showSection(x.album, x.episodes)).join('')
+      : '<div class="lib2-msg">NO SAVED BROADCASTS YET</div>';
+  } catch (e) {
+    if (id !== showsRenderId) return;
+    if (e.needsLogin) { showsBody.innerHTML = loginView(); showsBody.querySelector('input')?.focus(); return; }
+    const msg = e.status === 503 ? 'LIBRARY NOT CONNECTED ON THE SERVER' : 'ARCHIVE UNAVAILABLE';
+    showsBody.innerHTML = `<div class="lib2-msg err">${msg}<br><button class="lib2-btn" data-act="retry">RETRY</button></div>`;
+    addLog('SHOWS: ' + (e.message || e).toString().substring(0, 40).toUpperCase(), 'err');
+  }
+  refreshLibraryPlaying();
+}
+
+// Redraw from what's already loaded (after a heard mark or an episode ending).
+function refreshShows() {
+  showsBody.querySelectorAll('section.show').forEach(sec => {
+    const show = showLists.get(sec.dataset.showId);
+    if (show) sec.outerHTML = showSection(show.album, show.episodes);
+  });
+  refreshLibraryPlaying();
+}
+
+// The playing episode's row follows along.
+function tickEpisodeRow(songId, cur, dur) {
+  const row = showsBody.querySelector(`.show-ep[data-song="${CSS.escape(songId)}"]`);
+  if (!row || !isFinite(dur) || dur <= 0) return;
+  row.querySelector('.show-ep-fill').style.width = (cur / dur * 100) + '%';
+  row.querySelector('[data-ep-left]').textContent = `${fmtTime(dur - cur)} LEFT`;
+}
+
+function playEpisode(t) {
+  scrobbleIfHeard();
+  const p = showProgress[t.id];
+  queue.set([t], 0);
+  addLog('BROADCAST: ' + (t.album || '').substring(0, 28).toUpperCase(), 'hi');
+  playQueue({ startAt: p && !p.done ? p.at : 0 });
+}
+
+showsBody.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]');
+  if (!el) return;
+  const t = showLists.get(el.dataset.show)?.episodes[+el.dataset.i];
+  // The second click of a double-click would pause what the first started.
+  if (el.dataset.act === 'play' && e.detail > 1) return;
+  switch (el.dataset.act) {
+    case 'play':
+      if (!t) return;
+      if (isLibrary() && filePlayer.active && queue.current?.id === t.id) { filePlayer.toggle(); return; }
+      playEpisode(t);
+      break;
+    case 'heard':
+      if (!t) return;
+      if (isLibrary() && filePlayer.active && queue.current?.id === t.id) return;   // it's playing
+      noteEpisode(t, 0, !showProgress[t.id]?.done);
+      refreshShows();
+      break;
+    case 'expand': {
+      const id = el.dataset.show;
+      if (showsExpanded.has(id)) showsExpanded.delete(id); else showsExpanded.add(id);
+      refreshShows();
+      break;
+    }
+    case 'retry': renderShows(); break;
+  }
+});
+
+// Double-click an episode's row to play it.
+showsBody.addEventListener('dblclick', e => {
+  const row = e.target.closest('.show-ep');
+  if (!row || e.target.closest('button')) return;
+  window.getSelection()?.removeAllRanges();
+  const t = showLists.get(row.dataset.show)?.episodes[+row.dataset.i];
+  if (t && !(isLibrary() && filePlayer.active && queue.current?.id === t.id)) playEpisode(t);
+});
+showsBody.addEventListener('error', e => {
+  if (e.target.tagName !== 'IMG') return;
+  const ph = document.createElement('span');
+  ph.className = 'lib2-noart';
+  ph.textContent = '♪';
+  e.target.replaceWith(ph);
+}, true);
+
 // ── MODES ────────────────────────────────────
-// #stations (default), #wjc3, #library. The address keeps the mode across
-// reloads and works with back/forward; playback carries on across modes.
-const MODES = ['stations', 'wjc3', 'library'];
+// #stations (default), #wjc3, #library, #shows. The address keeps the mode
+// across reloads and works with back/forward; playback carries on across modes.
+const MODES = ['stations', 'wjc3', 'library', 'shows'];
 
 function showMode(hash) {
   let [mode, ...rest] = hash.split('/');
@@ -1478,6 +1661,7 @@ function showMode(hash) {
   document.querySelectorAll('.mode-btn[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
   if (mode === 'library') enterLibPage(rest.join('/')); else leaveLibrary();
   if (mode === 'wjc3') wjc3Poller.start(); else wjc3Poller.stop();
+  if (mode === 'shows') renderShows();
 }
 
 const modeFromHash = () => location.hash.replace(/^#/, '');
