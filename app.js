@@ -797,9 +797,22 @@ setInterval(() => {
   const now = new Date();
   if (now.getMinutes() === 0 && now.getHours() !== lastBulletinHour) {
     lastBulletinHour = now.getHours();
-    if (!bulletinPlaying) playBulletin(true);
+    if (!bulletinPlaying) autoBulletin();
   }
 }, 5000);
+
+// The server only has a bulletin from 7am to 11pm (it 404s an out-of-date
+// one), so ask first and leave whatever is playing alone when there is none.
+async function autoBulletin() {
+  try {
+    const res = await fetch('/api/bulletin', { method: 'HEAD', cache: 'no-store' });
+    if (!res.ok) { addLog('NO BULLETIN THIS HOUR', 'warn'); return; }
+  } catch {
+    addLog('NO BULLETIN THIS HOUR', 'warn');
+    return;
+  }
+  if (!bulletinPlaying) playBulletin(true);
+}
 
 // ── LIBRARY MODE ─────────────────────────────
 // The music library comes from Navidrome through /api/music, which needs a
